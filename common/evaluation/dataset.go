@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 )
 
@@ -29,6 +30,13 @@ func loadDatasets() {
 			return
 		}
 		datasets[ds.ID] = ds
+		review := DatasetDefinition{ID: "review", Name: "只读问答对比", Version: ds.Version, Description: "使用同一组问答与 RAG 用例对比单模型和三角色协作。"}
+		for _, c := range ds.Cases {
+			if c.Category == CategoryRAG || c.Category == CategoryAnswer && c.ExpectedFiles == nil {
+				review.Cases = append(review.Cases, c)
+			}
+		}
+		datasets[review.ID] = review
 	})
 }
 
@@ -78,6 +86,7 @@ func ListDatasets() ([]DatasetDefinition, error) {
 	for _, ds := range datasets {
 		out = append(out, ds)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 

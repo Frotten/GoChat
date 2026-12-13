@@ -1,8 +1,14 @@
 package evaluation
 
 import (
+	"GopherAI/common/aihelper"
+	"GopherAI/common/rag"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"log"
+	"os"
 	"time"
 
 	"GopherAI/common/code"
@@ -40,14 +46,18 @@ func GetDatasetCases(datasetID string) ([]evalCore.CaseDefinition, code.Code) {
 	return ds.Cases, code.CodeSuccess
 }
 
-func CreateRun(userName, datasetID string) (string, code.Code) {
+func CreateRun(userName, datasetID, mode string) (string, code.Code) {
 	ds, err := evalCore.GetDataset(datasetID)
 	if err != nil {
 		return "", code.CodeRecordNotFound
 	}
 
 	runID := uuid.New().String()
+	if mode == "" {
+		mode = "auto"
+	}
 	run := &model.EvalRun{
+		EvalStats:   model.EvalStats{Fingerprint: fingerprint(ds), Mode: mode, Version: ds.Version},
 		ID:          runID,
 		UserName:    userName,
 		DatasetID:   ds.ID,
@@ -80,6 +90,7 @@ func executeRun(runID, userName string, ds evalCore.DatasetDefinition) {
 		return
 	}
 
+	ctx = context.WithValue(ctx, aihelper.ModeKey{}, run.Mode)
 	runner, err := evalCore.NewRunner(ctx, nil)
 	if err != nil {
 		failRun(run, err.Error())
@@ -122,6 +133,11 @@ func executeRun(runID, userName string, ds evalCore.DatasetDefinition) {
 
 	finished := time.Now()
 	run.Status = model.EvalRunStatusCompleted
+	run.FileCases = summary.FileCases
+	run.FilePassed = summary.FilePassed
+	run.P95 = summary.P95
+	run.FalseSuccess = summary.FalseSuccess
+	run.Cost = summary.Cost
 	run.TotalCases = summary.TotalCases
 	run.PassedCases = summary.PassedCases
 	run.FailedCases = summary.FailedCases
@@ -191,6 +207,7 @@ func GetRunResults(userName, runID string) ([]model.EvalResult, code.Code) {
 
 func toRunInfo(run *model.EvalRun) *model.EvalRunInfo {
 	return &model.EvalRunInfo{
+		EvalStats:            run.EvalStats,
 		ID:                   run.ID,
 		DatasetID:            run.DatasetID,
 		DatasetName:          run.DatasetName,
@@ -222,7 +239,7 @@ func toRunInfo(run *model.EvalRun) *model.EvalRunInfo {
 }
 
 func toEvalCaseMetrics(metrics evalCore.CaseMetrics) model.EvalCaseMetrics {
-	out := model.EvalCaseMetrics{AnswerScore: metrics.AnswerScore}
+	out := model.EvalCaseMetrics{FileCheck: metrics.FileCheck, Route: metrics.Route, Requests: metrics.Requests, InputTokens: metrics.InputTokens, OutputTokens: metrics.OutputTokens, FalseSuccess: metrics.FalseSuccess, MissingUsage: metrics.MissingUsage, AnswerScore: metrics.AnswerScore}
 	if metrics.Tool != nil {
 		m := metrics.Tool
 		out.Tool = &model.EvalToolMetrics{
@@ -250,7 +267,7 @@ func toEvalToolCalls(calls []evalCore.ToolInvocation) []model.EvalToolCall {
 	}
 	out := make([]model.EvalToolCall, 0, len(calls))
 	for _, call := range calls {
-		out = append(out, model.EvalToolCall{Name: call.Name, Arguments: call.Arguments})
+		out = append(out, model.EvalToolCall{ID: call.ID, Status: call.Status, DurationMS: call.DurationMS, ErrorCode: call.ErrorCode, Name: call.Name, Arguments: call.Arguments})
 	}
 	return out
 }
@@ -267,4 +284,17 @@ func toEvalRetrievalHits(hits []evalCore.RetrievalHit) []model.EvalRetrievalHit 
 		})
 	}
 	return out
+}
+
+// Compare runs only when prompt, model selection, retrieval parameters and fixtures match.
+func fingerprint(ds evalCore.DatasetDefinition) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	_ = enc.Encode(ds)
+	_ = enc.Encode(aihelper.BuildSystemPrompt("").Content)
+	_ = enc.Encode(rag.LoadConfig())
+	for _, key := range []string{"OPENAI_TYPE", "OPENAI_MODEL", "OLLAMA_MODEL", "OPENAI_THINKING", "GOAI_ROUTER_MODEL", "GOAI_FINAL_MODEL", "GOAI_PLANNER_MODEL", "GOAI_TASK_MAX_ROUND", "GOAI_INPUT_COST_PER_MILLION", "GOAI_OUTPUT_COST_PER_MILLION", "GOAI_KB_VERSION"} {
+		_ = enc.Encode(os.Getenv(key))
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:8])
 }

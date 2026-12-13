@@ -34,6 +34,10 @@ type ToolInvocation = aihelper.ToolInvocation
 type RetrievalHit = rag.RetrievalHit
 
 type CaseDefinition struct {
+	InitialFiles  map[string]string `json:"initial_files,omitempty"`
+	ExpectedFiles map[string]string `json:"expected_files,omitempty"`
+	ExpectFailure bool              `json:"expect_failure,omitempty"`
+
 	ID               string                `json:"id"`
 	Name             string                `json:"name"`
 	Category         CaseCategory          `json:"category,omitempty"`
@@ -81,6 +85,14 @@ type RAGMetrics struct {
 }
 
 type CaseMetrics struct {
+	FileCheck    bool   `json:"file_check"`
+	Route        string `json:"route"`
+	Requests     int    `json:"requests"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+	FalseSuccess bool   `json:"false_success"`
+	MissingUsage bool   `json:"missing_usage"`
+
 	AnswerScore float64      `json:"answer_score"`
 	Tool        *ToolMetrics `json:"tool,omitempty"`
 	RAG         *RAGMetrics  `json:"rag,omitempty"`
@@ -104,6 +116,11 @@ type CaseResult struct {
 }
 
 type RunSummary struct {
+	FileCases, FilePassed int
+	P95                   int64
+	FalseSuccess          int
+	Cost                  *float64
+
 	TotalCases           int     `json:"total_cases"`
 	PassedCases          int     `json:"passed_cases"`
 	FailedCases          int     `json:"failed_cases"`

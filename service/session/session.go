@@ -7,7 +7,9 @@ import (
 	sessionDao "GopherAI/dao/session"
 	"GopherAI/model"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 
@@ -15,26 +17,31 @@ import (
 	"gorm.io/gorm"
 )
 
-var ctx = context.Background()
-
 func GetUserSessionsByUserName(userName string) ([]model.SessionInfo, error) {
-	manager := aihelper.GetGlobalManager()
-	Sessions := manager.GetUserSessions(userName)
-	var SessionInfos []model.SessionInfo
-	for _, sessions := range Sessions {
-		SessionInfos = append(SessionInfos, model.SessionInfo{
-			SessionID: sessions,
-			Title:     sessions,
-		})
+	sessions, err := sessionDao.GetSessionsByUserName(userName)
+	if err != nil {
+		return nil, err
 	}
-	return SessionInfos, nil
+	list := make([]model.SessionInfo, 0, len(sessions))
+	for _, s := range sessions {
+		list = append(list, model.SessionInfo{SessionID: s.ID, Title: s.Title})
+	}
+	return list, nil
 }
 
-func CreateSessionAndSendMessage(userName string, userQuestion string) (string, string, code.Code) {
+func title(q string) string {
+	r := []rune(q)
+	if len(r) > 80 {
+		r = r[:80]
+	}
+	return string(r)
+}
+
+func CreateSessionAndSendMessage(ctx context.Context, userName string, userQuestion string) (string, string, code.Code) {
 	newSession := &model.Session{
 		ID:       uuid.New().String(),
 		UserName: userName,
-		Title:    userQuestion,
+		Title:    title(userQuestion),
 	}
 	createdSession, err := sessionDao.CreateSession(newSession)
 	if err != nil {
@@ -60,7 +67,7 @@ func CreateStreamSessionOnly(userName string, userQuestion string) (string, code
 	newSession := &model.Session{
 		ID:       uuid.New().String(),
 		UserName: userName,
-		Title:    userQuestion,
+		Title:    title(userQuestion),
 	}
 	createdSession, err := sessionDao.CreateSession(newSession)
 	if err != nil {
@@ -70,7 +77,15 @@ func CreateStreamSessionOnly(userName string, userQuestion string) (string, code
 	return createdSession.ID, code.CodeSuccess
 }
 
-func StreamMessageToExistingSession(userName string, sessionID string, userQuestion string, writer http.ResponseWriter) code.Code {
+func ownedSession(user, id string) bool {
+	s, err := sessionDao.GetSessionByID(id)
+	return err == nil && s.UserName == user
+}
+
+func StreamMessageToExistingSession(ctx context.Context, userName string, sessionID string, userQuestion string, writer http.ResponseWriter) code.Code {
+	if !ownedSession(userName, sessionID) {
+		return code.CodeForbidden
+	}
 	flusher, ok := writer.(http.Flusher)
 	if !ok {
 		log.Println("StreamMessageToExistingSession: streaming unsupported")
@@ -84,16 +99,18 @@ func StreamMessageToExistingSession(userName string, sessionID string, userQuest
 		return code.AIModelFail
 	}
 
-	cb := func(msg string) { //将cb作为回调函数传入StreamResponse，模型每生成一段内容就调用cb，将内容发送给用户端
-		log.Printf("[SSE] Sending chunk: %s (len=%d)\n", msg, len(msg))
-		_, err := writer.Write([]byte("data: " + msg + "\n\n"))
-		if err != nil {
-			log.Println("[SSE] Write error:", err)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	emit := func(kind, text string) {
+		data, _ := json.Marshal(map[string]string{"type": kind, "text": text})
+		if _, err := fmt.Fprintf(writer, "data: %s\n\n", data); err != nil {
+			cancel()
 			return
 		}
-		flusher.Flush() //强制将缓冲区的数据发送给用户端
+		flusher.Flush()
 	}
-
+	ctx = context.WithValue(ctx, aihelper.ProgressKey{}, func(msg string) { emit("progress", msg) })
+	cb := func(msg string) { emit("delta", msg) }
 	_, err_ := helper.StreamResponse(userName, ctx, cb, userQuestion)
 	if err_ != nil {
 		log.Println("StreamMessageToExistingSession StreamResponse error:", err_)
@@ -110,7 +127,10 @@ func StreamMessageToExistingSession(userName string, sessionID string, userQuest
 	return code.CodeSuccess
 }
 
-func ChatSend(userName string, sessionID string, userQuestion string) (string, code.Code) {
+func ChatSend(ctx context.Context, userName string, sessionID string, userQuestion string) (string, code.Code) {
+	if !ownedSession(userName, sessionID) {
+		return "", code.CodeForbidden
+	}
 	manager := aihelper.GetGlobalManager()
 	helper, err := manager.GetOrCreateAIHelper(userName, sessionID)
 	if err != nil {
@@ -128,13 +148,14 @@ func ChatSend(userName string, sessionID string, userQuestion string) (string, c
 }
 
 func GetChatHistory(userName string, sessionID string) ([]model.History, code.Code) {
-	manager := aihelper.GetGlobalManager()
-	helper, exists := manager.GetAIHelper(userName, sessionID)
-	if !exists {
+	s, err := sessionDao.GetSessionByID(sessionID)
+	if err != nil || s.UserName != userName {
+		return nil, code.CodeForbidden
+	}
+	messages, err := message.GetMessagesByOwner(userName, sessionID)
+	if err != nil {
 		return nil, code.CodeServerBusy
 	}
-
-	messages := helper.GetMessages()
 	history := make([]model.History, 0, len(messages))
 
 	for _, msg := range messages {
@@ -147,8 +168,8 @@ func GetChatHistory(userName string, sessionID string) ([]model.History, code.Co
 	return history, code.CodeSuccess
 }
 
-func ChatStreamSend(userName string, sessionID string, userQuestion string, writer http.ResponseWriter) code.Code {
-	return StreamMessageToExistingSession(userName, sessionID, userQuestion, writer)
+func ChatStreamSend(ctx context.Context, userName string, sessionID string, userQuestion string, writer http.ResponseWriter) code.Code {
+	return StreamMessageToExistingSession(ctx, userName, sessionID, userQuestion, writer)
 }
 
 func DeleteChatSession(userName, sessionID string) code.Code {
@@ -162,6 +183,9 @@ func DeleteChatSession(userName, sessionID string) code.Code {
 	}
 	if s.UserName != userName {
 		return code.CodeForbidden
+	}
+	if err := aihelper.DeleteTask(context.Background(), sessionID, userName); err != nil {
+		return code.CodeServerBusy
 	}
 	if err := message.DeleteMessagesBySessionID(sessionID); err != nil {
 		log.Println("DeleteChatSession DeleteMessagesBySessionID error:", err)

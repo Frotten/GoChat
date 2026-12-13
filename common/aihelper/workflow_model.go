@@ -9,6 +9,7 @@ import (
 )
 
 type WorkflowAgentModel struct {
+	base      AIModel
 	runner    compose.Runnable[[]*schema.Message, *schema.Message]
 	modelType string
 }
@@ -18,23 +19,10 @@ func (m *WorkflowAgentModel) GenerateResponse(ctx context.Context, messages []*s
 }
 
 func (m *WorkflowAgentModel) StreamResponse(ctx context.Context, messages []*schema.Message, cb StreamCallback) (string, error) {
-	resp, err := m.GenerateResponse(ctx, messages)
-	if err != nil {
-		return "", err
-	}
-	if resp == nil {
-		return "", nil
-	}
-	if resp.Content != "" {
-		cb(resp.Content)
-	}
-	return resp.Content, nil
+	return m.base.StreamResponse(ctx, normalizeMessages(messages), cb)
 }
 
-func (m *WorkflowAgentModel) GetModelType() string {
-	return m.modelType
-}
-
+func (m *WorkflowAgentModel) GetModelType() string { return m.modelType }
 func NewWorkflowAgentModel(ctx context.Context, base AIModel) (*WorkflowAgentModel, error) {
 	wf := compose.NewWorkflow[[]*schema.Message, *schema.Message]()
 
@@ -52,7 +40,7 @@ func NewWorkflowAgentModel(ctx context.Context, base AIModel) (*WorkflowAgentMod
 		return nil, fmt.Errorf("compile workflow agent failed: %w", err)
 	}
 	return &WorkflowAgentModel{
-		runner:    runner,
+		runner: runner, base: base,
 		modelType: base.GetModelType(),
 	}, nil
 }

@@ -75,7 +75,7 @@ func (t *SearchFilesTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return toolNoRetry("参数解析失败，请检查 keyword 字段"), nil
 	}
-	return tools.SearchFile(args.Keyword)
+	return tools.Files(ctx).SearchFile(args.Keyword)
 }
 
 type ReadFileTool struct{}
@@ -108,7 +108,7 @@ func (t *ReadFileTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return toolNoRetry("参数解析失败，请使用 search_files 返回的 file_path"), nil
 	}
-	return tools.ReadFile(args.FilePath)
+	return tools.Files(ctx).ReadFile(args.FilePath)
 }
 
 type CreateFileTool struct{}
@@ -138,20 +138,20 @@ func (t *CreateFileTool) InvokableRun(ctx context.Context, argumentsInJSON strin
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return toolNoRetry("参数解析失败，请检查 title 字段"), nil
 	}
-	return tools.CreateFile(args.Title)
+	return tools.Files(ctx).CreateFile(args.Title)
 }
 
 type EditFileTool struct{}
 
 type EditFileParams struct {
-	FilePath string `json:"file_path"`
-	Content  string `json:"content"`
+	FilePath string  `json:"file_path"`
+	Content  *string `json:"content"`
 }
 
 func (t *EditFileTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: "edit_file",
-		Desc: "编辑work目录下的文件内容，将文件内容替换为Content。file_path 使用 search_files 返回的 path（如 work/TempT），或 create_file 返回的 path（如 TempT）。禁止写入 Info 目录。",
+		Desc: "必须先 read_file 完整读取或 create_file 新建，再编辑 work 目录下的文件内容，将文件内容替换为Content。file_path 使用 search_files 返回的 path（如 work/TempT），或 create_file 返回的 path（如 TempT）。禁止写入 Info 目录。",
 		ParamsOneOf: schema.NewParamsOneOfByParams(
 			map[string]*schema.ParameterInfo{
 				"file_path": {
@@ -171,10 +171,10 @@ func (t *EditFileTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 
 func (t *EditFileTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
 	var args EditFileParams
-	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
+	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil || args.Content == nil {
 		return toolNoRetry("参数解析失败，请检查 file_path 和 content 字段"), nil
 	}
-	return tools.EditFile(args.FilePath, args.Content)
+	return tools.Files(ctx).EditFile(args.FilePath, *args.Content)
 }
 
 type FormatGoCodeTool struct{}
@@ -240,7 +240,7 @@ func (t *RenameFileTool) InvokableRun(ctx context.Context, argumentsInJSON strin
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return toolNoRetry("参数解析失败，请检查 old_path 和 new_title 字段"), nil
 	}
-	return tools.RenameFile(args.OldPath, args.NewTitle)
+	return tools.Files(ctx).RenameFile(args.OldPath, args.NewTitle)
 }
 
 type WebSearchTool struct{}
@@ -266,6 +266,9 @@ func (t *WebSearchTool) Info(ctx context.Context) (*schema.ToolInfo, error) {
 }
 
 func (t *WebSearchTool) InvokableRun(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (string, error) {
+	if ctx.Value(EvalKey{}) == true {
+		return toolNoRetry("测评禁止联网工具"), nil
+	}
 	var args WebSearchParams
 	if err := json.Unmarshal([]byte(argumentsInJSON), &args); err != nil {
 		return toolNoRetry("参数解析失败，请检查 query 字段"), nil

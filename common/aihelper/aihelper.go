@@ -1,9 +1,11 @@
 package aihelper
 
 import (
-	"GopherAI/common/rabbitmq"
+	"GopherAI/common/memory"
+	"GopherAI/common/mysql"
 	"GopherAI/common/rag"
 	"GopherAI/model"
+	"GopherAI/service/tools"
 	"GopherAI/utils"
 	"context"
 	"fmt"
@@ -27,7 +29,7 @@ var promoteTemplate = `你是智能助手，用自然语言与用户对话。
 
 【修改 work 目录下已有文件】仅当用户明确要改已有文件时：
 1. 先搜索定位文件
-2. 再覆盖写入；path 原样使用 search_files 返回的 path（例如 work/TempT）
+2. 完整读取目标文件，再覆盖写入；path 原样使用 search_files 返回的 path（例如 work/TempT）
 3. 搜不到则告知用户，不要编造路径
 
 【读取文件】路径未知时：先搜索再读取，基于读取结果回答。
@@ -47,7 +49,8 @@ var promoteTemplate = `你是智能助手，用自然语言与用户对话。
 type AIHelper struct {
 	model    AIModel
 	messages []*model.Message
-	mu       sync.RWMutex
+	mu       sync.Mutex
+	extra    string
 	//一个会话绑定一个AIHelper
 	SessionID string
 }
@@ -61,36 +64,40 @@ func NewAIHelper(model_ AIModel, SessionID string) *AIHelper {
 	}
 }
 
-// AddMessage 添加消息到内存中并调用自定义存储函数
-func (a *AIHelper) AddMessage(Content string, UserName string, IsUser bool, Save bool) {
-	userMsg := model.Message{
-		SessionID: a.SessionID,
-		Content:   Content,
-		UserName:  UserName,
-		IsUser:    IsUser,
+func (a *AIHelper) prepare(ctx context.Context, user, question string) error {
+	recent, extra, err := memory.Load(ctx, user, a.SessionID)
+	if err != nil {
+		return err
 	}
-	a.messages = append(a.messages, &userMsg)
-	if Save {
-		_, _ = rabbitmq.SaveFunc(&userMsg)
+	a.messages = recent
+	a.extra = extra
+	msg := &model.Message{SessionID: a.SessionID, UserName: user, Content: question, IsUser: true}
+	if err = mysql.DB.WithContext(ctx).Create(msg).Error; err != nil {
+		return err
 	}
-}
-
-// GetMessages 获取所有消息历史
-func (a *AIHelper) GetMessages() []*model.Message {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	out := make([]*model.Message, len(a.messages))
-	copy(out, a.messages)
-	return out
+	a.messages = append(a.messages, msg)
+	return nil
 }
 
 func (a *AIHelper) buildMessagesWithRAG(ctx context.Context, userQuestion string) []*schema.Message {
-	a.mu.RLock()
-	messages := utils.ConvertToSchemaMessages(a.messages)
-	a.mu.RUnlock()
 
-	contextText := rag.GetService().Retrieve(ctx, userQuestion)
-	return append([]*schema.Message{BuildSystemPrompt(contextText)}, messages...)
+	messages := utils.ConvertToSchemaMessages(a.messages)
+
+	query := userQuestion
+	if strings.HasPrefix(query, "它") || strings.HasPrefix(query, "他") || strings.HasPrefix(query, "这个") || strings.HasPrefix(query, "那它") {
+		for i := len(messages) - 2; i >= 0; i-- {
+			if messages[i].Role == schema.User {
+				r := []rune(messages[i].Content)
+				if len(r) > 256 {
+					r = r[:256]
+				}
+				query = string(r) + " " + query
+				break
+			}
+		}
+	}
+	contextText := rag.GetService().Retrieve(ctx, query)
+	return append([]*schema.Message{BuildSystemPrompt(contextText + a.extra)}, messages...)
 }
 
 // BuildSystemPrompt keeps production and evaluation requests on the same prompt path.
@@ -103,23 +110,44 @@ func BuildSystemPrompt(contextText string) *schema.Message {
 }
 
 func (a *AIHelper) GenerateResponse(userName string, ctx context.Context, userQuestion string) (*model.Message, error) {
-	a.AddMessage(userQuestion, userName, true, true)
+	ctx = withTasks(tools.WithUserWorkspace(ctx, userName), userName, a.SessionID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer func() { a.messages = nil; a.extra = "" }()
+	if err := a.prepare(ctx, userName, userQuestion); err != nil {
+		return nil, err
+	}
+	ctx, turn, closeTools := a.modelForTurn(ctx, userName)
+	defer closeTools()
 	messages := a.buildMessagesWithRAG(ctx, userQuestion)
-	schemaMsg, err := a.model.GenerateResponse(ctx, messages)
+	schemaMsg, err := turn.GenerateResponse(ctx, messages)
 	if err != nil {
 		return nil, err
 	}
+	if schemaMsg == nil {
+		return nil, fmt.Errorf("empty assistant response")
+	}
 	modelMsg := utils.ConvertToModelMessage(a.SessionID, userName, schemaMsg)
-	a.AddMessage(modelMsg.Content, userName, false, true)
+	if err := mysql.DB.WithContext(ctx).Create(modelMsg).Error; err != nil {
+		return nil, err
+	}
 	return modelMsg, nil
 }
 
 func (a *AIHelper) StreamResponse(userName string, ctx context.Context, cb StreamCallback, userQuestion string) (*model.Message, error) {
 
 	//调用存储函数
-	a.AddMessage(userQuestion, userName, true, true)
+	ctx = withTasks(tools.WithUserWorkspace(ctx, userName), userName, a.SessionID)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer func() { a.messages = nil; a.extra = "" }()
+	if err := a.prepare(ctx, userName, userQuestion); err != nil {
+		return nil, err
+	}
+	ctx, turn, closeTools := a.modelForTurn(ctx, userName)
+	defer closeTools()
 	messages := a.buildMessagesWithRAG(ctx, userQuestion)
-	content, err := a.model.StreamResponse(ctx, messages, cb)
+	content, err := turn.StreamResponse(ctx, messages, cb)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +160,9 @@ func (a *AIHelper) StreamResponse(userName string, ctx context.Context, cb Strea
 	}
 
 	//调用存储函数
-	a.AddMessage(modelMsg.Content, userName, false, true)
+	if err := mysql.DB.WithContext(ctx).Create(modelMsg).Error; err != nil {
+		return nil, err
+	}
 	return modelMsg, nil
 }
 

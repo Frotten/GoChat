@@ -24,6 +24,9 @@
             <span class="dataset-meta">{{ ds.case_count }} 条用例 · v{{ ds.version }}</span>
           </li>
         </ul>
+        <label>任务编排
+          <select v-model="mode"><option value="auto">自动</option><option value="off">关闭</option><option value="always">始终启用</option><option v-if="selectedDataset?.id === 'review'" value="review">只读协作</option></select>
+        </label>
         <button
           class="run-btn"
           :disabled="!selectedDataset || startingRun"
@@ -46,7 +49,7 @@
             @click="selectRun(run)"
           >
             <div class="run-top">
-              <span class="run-name">{{ run.dataset_name }}</span>
+              <span class="run-name">{{ run.dataset_name }} · {{ run.mode || "旧版" }}</span>
               <span :class="['run-status', run.status]">{{ statusLabel(run.status) }}</span>
             </div>
             <div class="run-meta">
@@ -81,6 +84,15 @@
         </div>
       </header>
 
+      <section v-if="selectedRun?.status === 'completed'" class="comparison">
+        <h3>最近运行对比 · 同一测评集与配置 {{ selectedRun.fingerprint }}</h3>
+        <table><thead><tr><th>模式</th><th>通过率</th><th>文件任务</th><th>参数准确率</th><th>疑似误报</th><th>P95</th><th>每通过一例的成本</th></tr></thead>
+          <tbody><tr v-for="item in runs.filter(x => x.dataset_id === selectedRun.dataset_id && x.status === 'completed' && x.version === selectedRun.version && x.fingerprint === selectedRun.fingerprint).slice(0, 6)" :key="item.id">
+            <td>{{ item.mode || "旧版" }}</td><td>{{ passRate(item) }}%</td><td>{{ item.file_cases ? item.file_passed + '/' + item.file_cases : '—' }}</td><td>{{ item.tool_cases ? percent(item.tool_argument_accuracy) : '—' }}</td>
+            <td>{{ item.mode ? item.false_success : "—" }}</td><td>{{ item.p95_ms || "—" }} ms</td><td>{{ item.cost_per_success?.toFixed(5) ?? "—" }}</td>
+          </tr></tbody>
+        </table>
+      </section>
       <div v-if="selectedRun && selectedRun.status === 'completed'" class="metrics-row">
         <article class="metric-card">
           <span class="metric-label">通过率</span>
@@ -190,8 +202,11 @@
                 F1 {{ percent(r.metrics.tool.call_f1) }} · 参数 {{ percent(r.metrics.tool.argument_accuracy) }} ·
                 顺序 {{ percent(r.metrics.tool.order_accuracy) }} · 实际 {{ r.metrics.tool.actual_calls }} 次
               </p>
+            </div>
+            <div class="result-block" v-if="r.metrics?.route || r.tool_calls?.length">
+              <p>{{ r.metrics?.route }} · {{ r.metrics?.requests }} 次模型调用 · {{ r.metrics?.input_tokens }} / {{ r.metrics?.output_tokens }} tokens</p>
               <p v-for="(call, index) in r.tool_calls || []" :key="`${r.id}-tool-${index}`">
-                #{{ index + 1 }} {{ call.name }} {{ call.arguments }}
+                #{{ index + 1 }} {{ call.name }} {{ call.status }} {{ call.duration_ms }}ms {{ call.error_code }} {{ call.arguments }}
               </p>
             </div>
             <div v-if="r.metrics?.rag" class="result-block">
@@ -238,6 +253,7 @@ export default {
     const cases = ref([])
     const runs = ref([])
     const results = ref([])
+    const mode = ref("auto")
     const selectedDataset = ref(null)
     const selectedRun = ref(null)
     const loadingDatasets = ref(false)
@@ -340,6 +356,7 @@ export default {
     }
 
     const selectDataset = (ds) => {
+      if (mode.value === "review" && ds.id !== "review") mode.value="auto"
       selectedDataset.value = ds
       selectedRun.value = null
       results.value = []
@@ -375,7 +392,7 @@ export default {
       startingRun.value = true
       try {
         const { data } = await api.post('/AI/eval/runs', {
-          dataset_id: selectedDataset.value.id
+          dataset_id: selectedDataset.value.id, mode: mode.value
         })
         if (data.status_code === 1000) {
           ElMessage.success('测评已启动')
@@ -420,7 +437,7 @@ export default {
       cases,
       runs,
       results,
-      selectedDataset,
+      selectedDataset, mode,
       selectedRun,
       loadingDatasets,
       loadingCases,
@@ -752,4 +769,7 @@ export default {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+.comparison { overflow:auto; margin-bottom:18px; }
+.comparison table {width:100%;text-align:left;font-size:14px;white-space:nowrap}
+.comparison td,.comparison th {padding:8px;border-bottom:1px solid #a1a1a144}
 </style>

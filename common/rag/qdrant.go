@@ -156,3 +156,66 @@ func (q *QdrantClient) Search(ctx context.Context, vector []float32, limit int) 
 	}
 	return hits, nil
 }
+
+// Scan only GoAI-owned deterministic IDs. Never remove unrelated collection data.
+func (q *QdrantClient) indexed(ctx context.Context) (map[string]string, error) {
+	existing := map[string]string{}
+	var offset json.RawMessage
+	for {
+		body := map[string]any{"limit": 128, "with_payload": []string{"source", "chunk_id", "digest"}, "with_vector": false}
+		if len(offset) > 0 {
+			body["offset"] = offset
+		}
+		var page struct {
+			Result struct {
+				Points []struct {
+					ID      any
+					Payload struct {
+						Source, Digest string
+						Chunk          *int `json:"chunk_id"`
+					}
+				}
+				Next json.RawMessage `json:"next_page_offset"`
+			}
+		}
+		if err := q.post(ctx, "scroll", body, &page); err != nil {
+			return nil, err
+		}
+		for _, pt := range page.Result.Points {
+			p := pt.Payload
+			if p.Chunk != nil && p.Source != "" && pt.ID == chunkPointID(p.Source, *p.Chunk) {
+				existing[pt.ID.(string)] = p.Digest
+			}
+		}
+		if len(page.Result.Next) == 0 || string(page.Result.Next) == "null" {
+			return existing, nil
+		}
+		if bytes.Equal(offset, page.Result.Next) {
+			return nil, fmt.Errorf("repeated Qdrant cursor")
+		}
+		offset = page.Result.Next
+	}
+}
+func (q *QdrantClient) post(ctx context.Context, action string, body, out any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", q.cfg.QdrantURL+"/collections/"+q.cfg.Collection+"/points/"+action, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := q.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Qdrant %s status %d", action, resp.StatusCode)
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}

@@ -58,7 +58,7 @@ func InitMysql() error {
 func migration() error {
 	return DB.AutoMigrate(
 		new(model.User),
-		new(model.Session),
+		new(model.TaskCheckpoint), new(model.Session), new(model.Preference),
 		new(model.Message),
 		new(model.EvalRun),
 		new(model.EvalResult),

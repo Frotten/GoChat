@@ -1,10 +1,13 @@
 package session
 
 import (
+	"GopherAI/common/aihelper"
 	"GopherAI/common/code"
+	"GopherAI/common/memory"
 	"GopherAI/controller"
 	"GopherAI/model"
 	"GopherAI/service/session"
+	"context"
 	"fmt"
 	"net/http"
 
@@ -66,7 +69,7 @@ func CreateSessionAndSendMessage(c *gin.Context) {
 		c.JSON(http.StatusOK, res.CodeOf(code.CodeInvalidParams))
 		return
 	}
-	session_id, aiInformation, code_ := session.CreateSessionAndSendMessage(userName, req.UserQuestion)
+	session_id, aiInformation, code_ := session.CreateSessionAndSendMessage(chatContext(c), userName, req.UserQuestion)
 	if code_ != code.CodeSuccess {
 		c.JSON(http.StatusOK, res.CodeOf(code_))
 		return
@@ -100,7 +103,7 @@ func CreateStreamSessionAndSendMessage(c *gin.Context) {
 	c.Writer.WriteString(fmt.Sprintf("data: {\"sessionId\": \"%s\"}\n\n", sessionID))
 	c.Writer.Flush()
 
-	code_ = session.StreamMessageToExistingSession(userName, sessionID, req.UserQuestion, http.ResponseWriter(c.Writer))
+	code_ = session.StreamMessageToExistingSession(chatContext(c), userName, sessionID, req.UserQuestion, http.ResponseWriter(c.Writer))
 	if code_ != code.CodeSuccess {
 		c.SSEvent("error", gin.H{"message": "Failed to send message"})
 		return
@@ -115,7 +118,7 @@ func ChatSend(c *gin.Context) {
 		c.JSON(http.StatusOK, res.CodeOf(code.CodeInvalidParams))
 		return
 	}
-	aiInformation, code_ := session.ChatSend(userName, req.SessionID, req.UserQuestion)
+	aiInformation, code_ := session.ChatSend(chatContext(c), userName, req.SessionID, req.UserQuestion)
 
 	if code_ != code.CodeSuccess {
 		c.JSON(http.StatusOK, res.CodeOf(code_))
@@ -141,7 +144,7 @@ func ChatStreamSend(c *gin.Context) {
 	c.Header("Access-Control-Allow-Origin", "*")
 	c.Header("X-Accel-Buffering", "no")
 
-	code_ := session.ChatStreamSend(userName, req.SessionID, req.UserQuestion, http.ResponseWriter(c.Writer))
+	code_ := session.ChatStreamSend(chatContext(c), userName, req.SessionID, req.UserQuestion, http.ResponseWriter(c.Writer))
 	if code_ != code.CodeSuccess {
 		c.SSEvent("error", gin.H{"message": "Failed to send message"})
 		return
@@ -181,4 +184,37 @@ func DeleteChatSession(c *gin.Context) {
 	}
 	res.Success()
 	c.JSON(http.StatusOK, res)
+}
+
+func chatContext(c *gin.Context) context.Context {
+	ctx := context.WithValue(c.Request.Context(), aihelper.ReviewKey{}, c.GetHeader("X-GoAI-Review"))
+	return context.WithValue(ctx, memory.SkipKey{}, c.GetHeader("X-Skip-Memory") == "1")
+}
+func Preferences(c *gin.Context) {
+	user := c.GetString("userName")
+	ctx := c.Request.Context()
+	res := new(controller.Response)
+	var err error
+	switch c.Request.Method {
+	case "PUT":
+		var p model.Preference
+		if c.ShouldBindJSON(&p) != nil || !memory.Valid(p) {
+			c.JSON(200, res.CodeOf(code.CodeInvalidParams))
+			return
+		}
+		p.UserName = user
+		err = memory.Save(ctx, p)
+	case "DELETE":
+		err = memory.Delete(ctx, user, c.Query("name"))
+	}
+	if err != nil {
+		c.JSON(200, res.CodeOf(code.CodeServerBusy))
+		return
+	}
+	data, err := memory.List(ctx, user)
+	if err != nil {
+		c.JSON(200, res.CodeOf(code.CodeServerBusy))
+		return
+	}
+	c.JSON(200, gin.H{"status_code": code.CodeSuccess, "preferences": data})
 }

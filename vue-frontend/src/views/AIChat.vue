@@ -13,6 +13,18 @@
           <span>新聊天</span>
         </button>
       </div>
+      <details class="review-settings" :open="reviewEnabled">
+        <summary>工作流编排{{ reviewEnabled ? ' · 只读协作中' : '' }}</summary>
+        <el-switch v-model="reviewEnabled" :disabled="loading" active-text="只读协作" />
+        <div class="role-flow">
+          <strong>当前问题与参考资料</strong><span>↓ 并行分析</span>
+          <el-checkbox-group v-model="roles" :min="2" :disabled="loading">
+            <el-checkbox v-for="role in roleOptions" :key="role.id" :value="role.id">{{ role.name }}</el-checkbox>
+          </el-checkbox-group>
+          <span>↓ 合并所选分析</span><strong>复核与回答</strong>
+        </div>
+        <p>选择至少两项。开启后仅分析，不执行工具操作。每次提问将调用模型 {{ roles.length + 1 }} 次。</p>
+      </details>
       <ul class="sessions-list-ul">
         <li
           v-for="sessions in sessions"
@@ -38,8 +50,21 @@
         <button class="sync-btn" @click="syncHistory" :disabled="!currentSessionId || tempSession">
           同步历史
         </button>
+        <button class="sync-btn" @click="memoryOpen = true; preferencesRequest('get')">长期记忆</button>
+        <el-dialog v-model="memoryOpen" title="长期记忆" width="min(520px, 94vw)" append-to-body>
+          <p>只保存你在这里填写的偏好。请勿填写密码或密钥。每次使用最近更新的 12 条。</p>
+          <el-input v-model="prefName" maxlength="48" placeholder="偏好名称，例如默认编程语言" />
+          <el-input v-model="prefValue" maxlength="320" placeholder="偏好内容，例如 Go" />
+          <el-button type="primary" :disabled="!prefName.trim() || !prefValue.trim()" @click="preferencesRequest('put')">保存或更新</el-button>
+          <el-switch v-model="skipMemory" active-text="本次聊天不引用偏好" />
+          <p v-for="pref in preferences" :key="pref.name">
+            {{ pref.name }} · {{ pref.value }}
+            <el-button link @click="prefName=pref.name; prefValue=pref.value">修改</el-button>
+            <el-button link type="danger" @click="preferencesRequest('delete',pref.name)">忘记</el-button>
+          </p>
+        </el-dialog>
         <label class="stream-toggle" for="streamingMode">
-          <input type="checkbox" id="streamingMode" v-model="isStreaming" />
+          <input type="checkbox" id="streamingMode" v-model="isStreaming" :disabled="loading" />
           <span class="toggle-track">
             <span class="toggle-thumb"></span>
           </span>
@@ -74,6 +99,8 @@
       </div>
 
       <footer class="chat-input">
+        <p v-if="progressText">{{ progressText }}</p>
+        <button v-if="loading && isStreaming" class="sync-btn" @click="stopStream">停止生成</button>
         <div class="input-frame">
           <div class="input-glow"></div>
           <textarea
@@ -102,7 +129,7 @@
 <script>
 
 
-import { ref, nextTick, computed, onMounted } from 'vue'
+import { ref, nextTick, computed, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '../utils/api'
 import GeoBackground from '../components/GeoBackground.vue'
@@ -112,9 +139,22 @@ export default {
   components: { GeoBackground },
   setup() {
 
+    const memoryOpen = ref(false), preferences = ref([]), prefName = ref(''), prefValue = ref(''), skipMemory = ref(false)
+    const reviewEnabled = ref(false)
+    const roleOptions = [{id:'analysis',name:'需求分析'},{id:'evidence',name:'证据核对'},{id:'risks',name:'边界检查'}]
+    const roles = ref(roleOptions.map(x=>x.id))
+    const memoryHeaders = () => ({ 'X-GoAI-Review': reviewEnabled.value ? roles.value.join(',') : '', 'X-Skip-Memory': skipMemory.value ? '1' : '0' })
+    const preferencesRequest = async (method, name) => {
+      try {
+        const res = await api({ url:'/AI/preferences', method, params: name ? {name} : {}, data: method === 'put' ? {name:prefName.value.trim(), value:prefValue.value.trim()} : undefined })
+        if(res.data.status_code !== 1000) throw new Error()
+        preferences.value = res.data.preferences || []
+        prefName.value = prefValue.value = ''
+      } catch { ElMessage.error('偏好操作失败，请检查输入或稍后重试') }
+    }
     const sessions = ref({})               
-    const currentSessionId = ref(null)    
-    const tempSession = ref(false)        
+    const currentSessionId = ref("temp")
+    const tempSession = ref(true)
     const currentMessages = ref([])      
     const inputMessage = ref('')
     const loading = ref(false)
@@ -125,7 +165,7 @@ export default {
 
     const renderMarkdown = (text) => {
       if (!text && text !== '') return ''
-      return String(text)
+      return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
         .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
         .replace(/\*(.*?)\*/g, '<em>$1</em>')
         .replace(/`(.*?)`/g, '<code>$1</code>')
@@ -153,6 +193,7 @@ export default {
     }
 
     const createNewSession = () => {
+      if(loading.value) return
       currentSessionId.value = 'temp'
       tempSession.value = true
       currentMessages.value = []
@@ -163,6 +204,7 @@ export default {
     }
 
     const switchSession = async (sessionId) => {
+      if(loading.value) return
       if (!sessionId) return
       currentSessionId.value = String(sessionId)
       tempSession.value = false
@@ -190,6 +232,7 @@ export default {
     }
 
     const syncHistory = async () => {
+      if(loading.value) return
       if (!currentSessionId.value || tempSession.value) {
         ElMessage.warning('请选择已有会话进行同步')
         return
@@ -215,6 +258,7 @@ export default {
     }
 
     const deleteSession = async (sessionId) => {
+      if(loading.value) return
       if (!sessionId) return
       if (!window.confirm('确定删除该会话吗？')) return
       try {
@@ -223,9 +267,7 @@ export default {
           delete sessions.value[sessionId]
           sessions.value = { ...sessions.value }
           if (currentSessionId.value === sessionId) {
-            currentSessionId.value = null
-            currentMessages.value = []
-            tempSession.value = false
+            createNewSession()
           }
           ElMessage.success('会话已删除')
         } else {
@@ -238,6 +280,7 @@ export default {
     }
 
     const sendMessage = async () => {
+      if(loading.value) return
       if (!inputMessage.value || !inputMessage.value.trim()) {
         ElMessage.warning('请输入消息内容')
         return
@@ -284,7 +327,11 @@ export default {
     }
 
 
+    let streamController
+    const progressText = ref('')
+    const stopStream = () => streamController?.abort()
     async function handleStreaming(question) {
+      streamController = new AbortController()
 
       const aiMessage = {
         role: 'assistant',
@@ -298,7 +345,7 @@ export default {
 
       if (!tempSession.value && currentSessionId.value && sessions.value[currentSessionId.value]) {
         if (!sessions.value[currentSessionId.value].messages) sessions.value[currentSessionId.value].messages = []
-        sessions.value[currentSessionId.value].messages.push({ role: 'assistant', content: '' })
+        sessions.value[currentSessionId.value].messages = [...currentMessages.value]
       }
 
 
@@ -307,6 +354,7 @@ export default {
         : '/api/AI/chat/send-stream'           
 
       const headers = {
+        ...memoryHeaders(),
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${localStorage.getItem('token') || ''}`
       }
@@ -319,7 +367,7 @@ export default {
         // 创建 fetch 连接读取 SSE 流
         const response = await fetch(url, {
           method: 'POST',
-          headers,
+          headers, signal:streamController.signal,
           body: JSON.stringify(body)
         })
 
@@ -331,6 +379,7 @@ export default {
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        let finished = false
 
         // 读取流数据
         // eslint-disable-next-line no-constant-condition
@@ -352,43 +401,19 @@ export default {
             // 处理 SSE 格式：data: <content>
             if (trimmedLine.startsWith('data:')) {
               const data = trimmedLine.slice(5).trim()
-              console.log('[SSE] Received:', data) // 调试日志
-
-              if (data === '[DONE]') {
-                // 流结束
-                console.log('[SSE] Stream done')
-                loading.value = false
-                currentMessages.value[aiMessageIndex].meta = { status: 'done' }
-                currentMessages.value = [...currentMessages.value]
-              } else if (data.startsWith('{')) {
-                // 尝试解析 JSON（如 sessionId）
-                try {
-                  const parsed = JSON.parse(data)
-                  if (parsed.sessionId) {
-                    const newSid = String(parsed.sessionId)
-                    console.log('[SSE] Session ID:', newSid)
-                    if (tempSession.value) {
-                      sessions.value[newSid] = {
-                        id: newSid,
-                        name: '新会话',
-                        messages: [...currentMessages.value]
-                      }
-                      currentSessionId.value = newSid
-                      tempSession.value = false
-                    }
-                  }
-                } catch (e) {
-                  // 不是 JSON，当作普通文本处理
-                  currentMessages.value[aiMessageIndex].content += data
-                  console.log('[SSE] Content updated:', currentMessages.value[aiMessageIndex].content.length)
-                }
-              } else {
-                // 普通文本数据，直接追加
-                // 使用数组索引直接更新，强制 Vue 响应式系统检测变化
-                currentMessages.value[aiMessageIndex].content += data
-                console.log('[SSE] Content updated:', currentMessages.value[aiMessageIndex].content.length)
-              }
-
+              if (data === '[DONE]') { finished = true; continue }
+              const event = JSON.parse(data)
+              if (event.sessionId && tempSession.value) {
+                const sid = String(event.sessionId)
+                sessions.value[sid] = {id:sid,name:question.slice(0,32),messages:[...currentMessages.value]}
+                currentSessionId.value = sid
+                tempSession.value = false
+              } else if(event.type === 'progress') {
+                progressText.value = event.text
+              } else if(event.type === 'delta') {
+                progressText.value = ''
+                currentMessages.value[aiMessageIndex].content += event.text
+              } else if(event.message) throw new Error(event.message)
               // 每收到一条数据就立即更新 DOM
               // 强制更新整个数组以触发响应式
               currentMessages.value = [...currentMessages.value]
@@ -404,7 +429,7 @@ export default {
           }
         }
 
-        // 流读取完成后的处理
+        if (!finished) throw new Error("stream interrupted")
         loading.value = false
         currentMessages.value[aiMessageIndex].meta = { status: 'done' }
         currentMessages.value = [...currentMessages.value]
@@ -424,7 +449,11 @@ export default {
         loading.value = false
         currentMessages.value[aiMessageIndex].meta = { status: 'error' }
         currentMessages.value = [...currentMessages.value]
-        ElMessage.error('流式传输出错')
+        if (err.name === 'AbortError') currentMessages.value[aiMessageIndex].content += '\n[已停止]'
+        else ElMessage.error('流式传输出错')
+      } finally {
+        streamController = null
+        progressText.value = ''
       }
     }
 
@@ -434,7 +463,7 @@ export default {
 
         const response = await api.post('/AI/chat/send-new-session', {
           question: question
-        })
+        }, {headers:memoryHeaders()})
         if (response.data && response.data.status_code === 1000) {
           const sessionId = String(response.data.sessionId)
           const aiMessage = {
@@ -464,7 +493,7 @@ export default {
         const response = await api.post('/AI/chat/send', {
           question: question,
           sessionId: currentSessionId.value
-        })
+        }, {headers:memoryHeaders()})
         if (response.data && response.data.status_code === 1000) {
           const aiMessage = { role: 'assistant', content: response.data.Information || '' }
           sessionMsgs.push(aiMessage)
@@ -488,6 +517,7 @@ export default {
       }
     }
 
+    onUnmounted(stopStream)
     onMounted(() => {
       loadSessions()
     })
@@ -502,7 +532,7 @@ export default {
       loading,
       messagesRef,
       messageInput,
-      isStreaming,
+      reviewEnabled, roles, roleOptions, stopStream, progressText, isStreaming, memoryOpen, preferences, prefName, prefValue, skipMemory, preferencesRequest,
       renderMarkdown,
       createNewSession,
       switchSession,
@@ -1191,4 +1221,10 @@ export default {
     flex-wrap: wrap;
   }
 }
+.review-settings{padding:14px 18px;border-bottom:1px solid var(--c-line);font-size:13px;max-height:46vh;overflow:auto}
+.review-settings summary{cursor:pointer;font-weight:600;margin-bottom:8px}
+.role-flow{display:grid;gap:6px;padding:12px 0;text-align:center}
+.role-flow strong{padding:8px;background:var(--c-surface);border:1px solid var(--c-line);border-radius:8px}
+.role-flow span,.review-settings p{font-size:12px;line-height:1.6;opacity:.8}
+.role-flow .el-checkbox{margin:0 6px}
 </style>

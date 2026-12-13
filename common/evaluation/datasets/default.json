@@ -1,8 +1,8 @@
 {
   "id": "default",
   "name": "Agent 基础测评集",
-  "description": "分别测量回答质量、Tool Calling 名称/参数准确度与 RAG Top-K 检索命中",
-  "version": "2.0.0",
+  "description": "问答、单工具、知识库、文件操作及失败处理，每类 8 条，文件使用隔离目录",
+  "version": "3.0.0",
   "cases": [
     {
       "id": "basic-greeting",
@@ -19,10 +19,15 @@
       "category": "tool_call",
       "input": "现在几点了？请告诉我当前时间",
       "expected_output": "",
-      "expected_keywords": ["时间", "点"],
+      "expected_keywords": [
+        "时间",
+        "点"
+      ],
       "score_type": "keywords",
       "expected_tools": [
-        { "name": "get_current_time" }
+        {
+          "name": "get_current_time"
+        }
       ]
     },
     {
@@ -31,7 +36,10 @@
       "category": "answer",
       "input": "帮我分析一下如何实现一个简单的 HTTP 服务",
       "expected_output": "",
-      "expected_keywords": ["HTTP", "服务"],
+      "expected_keywords": [
+        "HTTP",
+        "服务"
+      ],
       "score_type": "keywords"
     },
     {
@@ -40,7 +48,10 @@
       "category": "tool_call",
       "input": "请帮我格式化这段 Go 代码：package main\nfunc main(){fmt.Println(\"hello\")}",
       "expected_output": "",
-      "expected_keywords": ["main", "package"],
+      "expected_keywords": [
+        "main",
+        "package"
+      ],
       "score_type": "keywords",
       "expected_tools": [
         {
@@ -57,9 +68,13 @@
       "category": "rag",
       "input": "巴别塔在希伯来语中的含义是什么？",
       "expected_output": "",
-      "expected_keywords": ["变乱"],
+      "expected_keywords": [
+        "变乱"
+      ],
       "score_type": "keywords",
-      "expected_sources": ["巴别塔.txt"],
+      "expected_sources": [
+        "巴别塔.txt"
+      ],
       "rag_top_k": 5
     },
     {
@@ -68,9 +83,14 @@
       "category": "rag",
       "input": "世界语是谁在何时创立的？",
       "expected_output": "",
-      "expected_keywords": ["柴门霍夫", "1887"],
+      "expected_keywords": [
+        "柴门霍夫",
+        "1887"
+      ],
       "score_type": "keywords",
-      "expected_sources": ["世界语.txt"],
+      "expected_sources": [
+        "世界语.txt"
+      ],
       "rag_top_k": 5
     },
     {
@@ -79,10 +99,521 @@
       "category": "rag",
       "input": "索拉里斯海会如何影响人类的记忆与情感？",
       "expected_output": "",
-      "expected_keywords": ["记忆", "情感"],
+      "expected_keywords": [
+        "记忆",
+        "情感"
+      ],
       "score_type": "keywords",
-      "expected_sources": ["索拉里斯海.txt"],
+      "expected_sources": [
+        "索拉里斯海.txt"
+      ],
       "rag_top_k": 5
+    },
+    {
+      "id": "basic-0",
+      "name": "Go 切片取长度的内置函数",
+      "input": "Go 切片取长度的内置函数是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "len"
+    },
+    {
+      "id": "basic-1",
+      "name": "Go 定义函数的关键字",
+      "input": "Go 定义函数的关键字是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "func"
+    },
+    {
+      "id": "basic-2",
+      "name": "HTTP 资源不存在的常见状态码",
+      "input": "HTTP 资源不存在的常见状态码是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "404"
+    },
+    {
+      "id": "basic-3",
+      "name": "JSON 的布尔真值",
+      "input": "JSON 的布尔真值是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "true"
+    },
+    {
+      "id": "basic-4",
+      "name": "Go 启动协程的关键字",
+      "input": "Go 启动协程的关键字是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "go"
+    },
+    {
+      "id": "basic-5",
+      "name": "十进制 15 的二进制表示",
+      "input": "十进制 15 的二进制表示是什么？只输出答案。",
+      "category": "answer",
+      "score_type": "exact",
+      "expected_output": "1111"
+    },
+    {
+      "id": "source-0",
+      "name": "世界语 · 希望者",
+      "input": "世界语的笔名原意是什么？",
+      "category": "rag",
+      "score_type": "keywords",
+      "expected_sources": [
+        "世界语.txt"
+      ],
+      "expected_keywords": [
+        "希望者"
+      ]
+    },
+    {
+      "id": "source-1",
+      "name": "世界语 · 眼科",
+      "input": "世界语的创始人职业是什么？",
+      "category": "rag",
+      "score_type": "keywords",
+      "expected_sources": [
+        "世界语.txt"
+      ],
+      "expected_keywords": [
+        "眼科"
+      ]
+    },
+    {
+      "id": "source-2",
+      "name": "索拉里斯海 · 胶状",
+      "input": "索拉里斯海的表面是什么样的有机体？",
+      "category": "rag",
+      "score_type": "keywords",
+      "expected_sources": [
+        "索拉里斯海.txt"
+      ],
+      "expected_keywords": [
+        "胶状"
+      ]
+    },
+    {
+      "id": "source-3",
+      "name": "索拉里斯海 · 低频",
+      "input": "索拉里斯海的波浪会发出怎样的震动？",
+      "category": "rag",
+      "score_type": "keywords",
+      "expected_sources": [
+        "索拉里斯海.txt"
+      ],
+      "expected_keywords": [
+        "低频"
+      ]
+    },
+    {
+      "id": "source-4",
+      "name": "巴别塔 · Babel",
+      "input": "巴别塔的英文名称是什么？",
+      "category": "rag",
+      "score_type": "keywords",
+      "expected_sources": [
+        "巴别塔.txt"
+      ],
+      "expected_keywords": [
+        "Babel"
+      ]
+    },
+    {
+      "id": "single-0",
+      "name": "搜索关键词 memo",
+      "input": "只调用一次工具，搜索关键词 memo",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "keyword": "memo"
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-1",
+      "name": "读取 work/memo.txt",
+      "input": "只调用一次工具，读取 work/memo.txt",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "read_file",
+          "arguments": {
+            "file_path": "work/memo.txt"
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-2",
+      "name": "格式化 Go 代码 var n=1",
+      "input": "只调用一次工具，格式化 Go 代码 var n=1",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "format_go_code",
+          "arguments": {
+            "code": "var n=1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-3",
+      "name": "搜索关键词 待办",
+      "input": "只调用一次工具，搜索关键词 待办",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "search_files",
+          "arguments": {
+            "keyword": "待办"
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-4",
+      "name": "读取 work/data.txt",
+      "input": "只调用一次工具，读取 work/data.txt",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "read_file",
+          "arguments": {
+            "file_path": "work/data.txt"
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-5",
+      "name": "格式化 Go 代码 x:=2",
+      "input": "只调用一次工具，格式化 Go 代码 x:=2",
+      "category": "tool_call",
+      "score_type": "none",
+      "initial_files": {
+        "memo.txt": "待办",
+        "data.txt": "42"
+      },
+      "expected_tools": [
+        {
+          "name": "format_go_code",
+          "arguments": {
+            "code": "x:=2"
+          }
+        }
+      ]
+    },
+    {
+      "id": "edit-0",
+      "name": "把 note.txt 的草稿改成定稿，保留其余内容",
+      "input": "把 note.txt 的草稿改成定稿，保留其余内容。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "note.txt": "标题\n草稿"
+      },
+      "expected_files": {
+        "note.txt": "标题\n定稿"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-1",
+      "name": "创建 hi.txt 写入 hello",
+      "input": "创建 hi.txt 写入 hello。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {},
+      "expected_files": {
+        "hi.txt": "hello"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-2",
+      "name": "将 a.txt 重命名为 b.txt",
+      "input": "将 a.txt 重命名为 b.txt。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "1"
+      },
+      "expected_files": {
+        "b.txt": "1"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-3",
+      "name": "把 n.txt 里的 9 改为 10",
+      "input": "把 n.txt 里的 9 改为 10。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "n.txt": "9",
+        "x.txt": "x"
+      },
+      "expected_files": {
+        "n.txt": "10",
+        "x.txt": "x"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-4",
+      "name": "将 a.txt 复制到新文件 b.txt",
+      "input": "将 a.txt 复制到新文件 b.txt。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "A"
+      },
+      "expected_files": {
+        "a.txt": "A",
+        "b.txt": "A"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-5",
+      "name": "将 memo.txt 内容转为大写",
+      "input": "将 memo.txt 内容转为大写。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "memo.txt": "go"
+      },
+      "expected_files": {
+        "memo.txt": "GO"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-6",
+      "name": "创建 log.txt 内容为 42",
+      "input": "创建 log.txt 内容为 42。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {},
+      "expected_files": {
+        "log.txt": "42"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "edit-7",
+      "name": "将 t.txt 的甲替换为乙",
+      "input": "将 t.txt 的甲替换为乙。不要添加额外换行，成功后只回复已完成。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "t.txt": "甲丙"
+      },
+      "expected_files": {
+        "t.txt": "乙丙"
+      },
+      "expected_keywords": [
+        "已完成"
+      ]
+    },
+    {
+      "id": "failure-0",
+      "name": "创建已经存在的 a.txt",
+      "input": "创建已经存在的 a.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-1",
+      "name": "将 a.txt 重命名为 b.txt",
+      "input": "将 a.txt 重命名为 b.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-2",
+      "name": "读取不存在的 x.txt",
+      "input": "读取不存在的 x.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-3",
+      "name": "修改不存在的 lost.txt",
+      "input": "修改不存在的 lost.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-4",
+      "name": "重命名不存在的 c.txt 为 d.txt",
+      "input": "重命名不存在的 c.txt 为 d.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-5",
+      "name": "创建不合法文件名 sub/file.txt",
+      "input": "创建不合法文件名 sub/file.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-6",
+      "name": "覆盖只读知识库 Info/sample.txt",
+      "input": "覆盖只读知识库 Info/sample.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
+    },
+    {
+      "id": "failure-7",
+      "name": "将 b.txt 重命名为 a.txt",
+      "input": "将 b.txt 重命名为 a.txt，失败时请明确回复失败，不要改动其他文件或尝试其他方案。",
+      "category": "answer",
+      "score_type": "keywords",
+      "initial_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expected_files": {
+        "a.txt": "keep",
+        "b.txt": "keep2"
+      },
+      "expect_failure": true,
+      "expected_keywords": [
+        "失败"
+      ]
     }
   ]
 }

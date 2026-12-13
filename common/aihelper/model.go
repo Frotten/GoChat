@@ -10,6 +10,7 @@ import (
 	"github.com/cloudwego/eino-ext/components/model/ark"
 	"github.com/cloudwego/eino-ext/components/model/openai"
 	"github.com/cloudwego/eino/callbacks"
+	"github.com/cloudwego/eino/components"
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/compose"
@@ -38,16 +39,26 @@ func openAIType() string {
 }
 
 func newChatModel(ctx context.Context) (model.ToolCallingChatModel, string, error) {
+	return namedModel(ctx, "")
+}
+func namedModel(ctx context.Context, name string) (model.ToolCallingChatModel, string, error) {
 	switch openAIType() {
 	case "ark":
+		if name == "" {
+			name = os.Getenv("OPENAI_MODEL")
+		}
 		llm, err := ark.NewChatModel(ctx, &ark.ChatModelConfig{
 			APIKey:  os.Getenv("OPENAI_API_KEY"),
-			Model:   os.Getenv("OPENAI_MODEL"),
+			Model:   name,
 			BaseURL: os.Getenv("OPENAI_BASE_URL"),
 		})
 		return llm, "ark", err
 	default:
-		llm, err := openai.NewChatModel(ctx, openaiCompatibleConfig())
+		cfg := openaiCompatibleConfig()
+		if name != "" {
+			cfg.Model = name
+		}
+		llm, err := openai.NewChatModel(ctx, cfg)
 		return llm, resolveModelType(), err
 	}
 }
@@ -104,19 +115,23 @@ func shouldDisableThinking(baseURL string) bool {
 }
 
 func llmToAgent(ctx context.Context, llm model.ToolCallingChatModel) (*react.Agent, error) {
+	var registered []tool.BaseTool
+	seen := map[string]bool{}
+	for _, item := range registry(ctx) {
+		info, err := item.Info(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if seen[info.Name] {
+			return nil, fmt.Errorf("duplicate tool %s", info.Name)
+		}
+		seen[info.Name] = true
+		registered = append(registered, monitoredTool{item, info.Name})
+	}
 	agent, err := react.NewAgent(ctx, &react.AgentConfig{
 		ToolCallingModel: llm,
 		ToolsConfig: compose.ToolsNodeConfig{
-			Tools: []tool.BaseTool{
-				&GetCurrentTimeTool{},
-				&FormatGoCodeTool{},
-				&SearchFilesTool{},
-				&RenameFileTool{},
-				&CreateFileTool{},
-				&WebSearchTool{},
-				&ReadFileTool{},
-				&EditFileTool{},
-			},
+			Tools: registered,
 		},
 		MaxStep: 10,
 	})
@@ -165,11 +180,23 @@ func toolTraceCallback(ctx context.Context) callbacks.Handler {
 				return ctx
 			}
 			for _, call := range message.ToolCalls {
-				trace.record(call.Function.Name, call.Function.Arguments)
+				trace.mu.Lock()
+				trace.calls = append(trace.calls, ToolInvocation{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
+				trace.mu.Unlock()
 			}
 			return ctx
 		},
-	).Build()
+	).OnEndFn(func(ctx context.Context, info *callbacks.RunInfo, out callbacks.CallbackOutput) context.Context {
+		if info != nil && info.Component == components.ComponentOfChatModel {
+			v := model.ConvCallbackOutput(out)
+			if v != nil && v.TokenUsage != nil {
+				trace.request(v.TokenUsage.PromptTokens, v.TokenUsage.CompletionTokens)
+			} else {
+				trace.request(0, 0)
+			}
+		}
+		return ctx
+	}).Build()
 }
 
 func (m *AgentModel) StreamResponse(ctx context.Context, messages []*schema.Message, cb StreamCallback) (string, error) {
@@ -198,4 +225,43 @@ func (m *AgentModel) StreamResponse(ctx context.Context, messages []*schema.Mess
 
 func (m *AgentModel) GetModelType() string {
 	return m.modelType
+}
+
+type controlModel struct {
+	AIModel
+	plain model.BaseChatModel
+}
+
+func (c *controlModel) GenerateResponse(ctx context.Context, msgs []*schema.Message) (*schema.Message, error) {
+	res, err := c.plain.Generate(ctx, msgs)
+	t := toolTraceFromContext(ctx)
+	if res != nil && res.ResponseMeta != nil && res.ResponseMeta.Usage != nil {
+		u := res.ResponseMeta.Usage
+		t.request(u.PromptTokens, u.CompletionTokens)
+	} else {
+		t.request(0, 0)
+	}
+	return res, err
+}
+
+func (c *controlModel) StreamResponse(ctx context.Context, msgs []*schema.Message, cb StreamCallback) (string, error) {
+	stream, err := c.plain.Stream(ctx, msgs)
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	var text strings.Builder
+	for {
+		msg, err := stream.Recv()
+		if err == io.EOF {
+			return text.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		if msg.Content != "" {
+			cb(msg.Content)
+			text.WriteString(msg.Content)
+		}
+	}
 }

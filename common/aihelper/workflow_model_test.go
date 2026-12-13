@@ -89,7 +89,7 @@ func TestWorkflowAgentModelStreamResponse(t *testing.T) {
 		t.Fatalf("unexpected streamed response: %s", resp)
 	}
 
-	if len(chunks) != 1 || chunks[0] != "hello" {
+	if len(chunks) != 2 || chunks[0] != "he" || chunks[1] != "llo" {
 		t.Fatalf("unexpected chunks: %#v", chunks)
 	}
 }

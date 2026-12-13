@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log"
 	"os"
@@ -53,8 +54,8 @@ func (s *Service) IndexFromInfo(ctx context.Context) error {
 	if !s.Enabled() {
 		return fmt.Errorf("RAG is not configured: set OLLAMA_EMBEDDING_MODEL, QDRANT_HTTP_URL and QDRANT_COLLECTION in Env.env")
 	}
-	if err := os.MkdirAll(s.cfg.ProjectRoot, 0755); err != nil {
-		return fmt.Errorf("create project root: %w", err)
+	if info, err := os.Lstat(s.cfg.ProjectRoot); err != nil || !info.IsDir() {
+		return fmt.Errorf("RAG source directory unavailable; existing index retained")
 	}
 	if err := s.qdrant.EnsureCollection(ctx); err != nil {
 		return err
@@ -67,7 +68,7 @@ func (s *Service) IndexFromInfo(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if info.IsDir() {
+		if !info.Mode().IsRegular() {
 			return nil
 		}
 		if strings.EqualFold(filepath.Ext(path), ".txt") ||
@@ -80,33 +81,38 @@ func (s *Service) IndexFromInfo(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(files) == 0 {
-		log.Printf("[RAG] no .txt files found in %s", s.cfg.ProjectRoot)
-		return nil
+	old, err := s.qdrant.indexed(ctx)
+	if err != nil {
+		return err
 	}
-
 	total := 0
 	for _, filePath := range files {
 		data, err := os.ReadFile(filePath)
 		if err != nil {
-			log.Printf("[RAG] skip %s: %v", filePath, err)
-			continue
+			return err
 		}
 		//固定大小滑动窗口分割，通过字符数硬性切割，但通过重叠来弥补语义断裂的问题
 		chunks := splitText(string(data), s.cfg.ChunkSize, s.cfg.ChunkOverlap)
 		rel, _ := filepath.Rel(s.cfg.ProjectRoot, filePath)
 		for i, chunk := range chunks {
+			pointID := chunkPointID(rel, i)
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(s.cfg.EmbeddingModel+"\x00"+chunk)))
+			prev := old[pointID]
+			delete(old, pointID)
+			if prev == digest {
+				continue
+			}
 			vec, err := s.embedder.Embed(ctx, chunk)
 			if err != nil {
 				return fmt.Errorf("embed %s chunk %d: %w", rel, i, err)
 			}
-			pointID := chunkPointID(rel, i)
+
 			point := qdrantPoint{
 				ID:     pointID,
 				Vector: vec,
 				Payload: map[string]interface{}{
-					"text":     chunk,
-					"source":   rel,
+					"text":   chunk,
+					"source": rel, "digest": digest,
 					"chunk_id": i,
 				},
 			}
@@ -116,6 +122,18 @@ func (s *Service) IndexFromInfo(ctx context.Context) error {
 			total++
 		}
 		log.Printf("[RAG] indexed %s (%d chunks)", rel, len(chunks))
+	}
+	if len(old) > 0 && len(files) == 0 && os.Getenv("GOAI_ALLOW_EMPTY_INDEX") != "1" {
+		return fmt.Errorf("empty RAG directory; existing index retained")
+	}
+	if len(old) > 0 {
+		ids := make([]string, 0, len(old))
+		for id := range old {
+			ids = append(ids, id)
+		}
+		if err := s.qdrant.post(ctx, "delete?wait=true", map[string]any{"points": ids}, nil); err != nil {
+			return err
+		}
 	}
 	log.Printf("[RAG] index complete: %d points from %d files", total, len(files))
 	return nil
@@ -141,7 +159,7 @@ func (s *Service) Retrieve(ctx context.Context, query string) string {
 // RetrieveHits returns ranked chunks with source metadata for evaluation and observability.
 func (s *Service) RetrieveHits(ctx context.Context, query string, limit int) ([]RetrievalHit, error) {
 	query = strings.TrimSpace(query)
-	if !s.Enabled() || query == "" || len([]rune(query)) < 5 {
+	if !s.Enabled() || query == "" {
 		return nil, nil
 	}
 	if limit <= 0 {

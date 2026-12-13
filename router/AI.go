@@ -9,6 +9,9 @@ import (
 func AIRouter(r *gin.RouterGroup) {
 
 	{
+		r.GET("/preferences", session.Preferences)
+		r.PUT("/preferences", session.Preferences)
+		r.DELETE("/preferences", session.Preferences)
 		r.GET("/chat/sessions", session.GetUserSessionsByUserName)
 		r.POST("/chat/send-new-session", session.CreateSessionAndSendMessage)
 		r.POST("/chat/send", session.ChatSend)

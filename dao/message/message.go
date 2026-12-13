@@ -34,3 +34,9 @@ func GetAllMessages() ([]model.Message, error) {
 	err := mysql.DB.Order("created_at asc").Find(&msgs).Error
 	return msgs, err
 }
+
+func GetMessagesByOwner(user, id string) ([]model.Message, error) {
+	var msgs []model.Message
+	err := mysql.DB.Where("session_id=? AND user_name=?", id, user).Order("id asc").Find(&msgs).Error
+	return msgs, err
+}

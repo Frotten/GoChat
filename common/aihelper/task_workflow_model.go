@@ -2,6 +2,8 @@ package aihelper
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -18,6 +20,9 @@ const (
 
 type TaskLayerModel struct {
 	executor     AIModel
+	control      AIModel
+	router       AIModel
+	planner      AIModel
 	planRunner   compose.Runnable[*TaskState, *TaskState]
 	stepRunner   compose.Runnable[*TaskState, *TaskState]
 	finalRunner  compose.Runnable[*TaskState, *TaskState]
@@ -27,7 +32,7 @@ type TaskLayerModel struct {
 
 type TaskState struct {
 	Goal           string
-	Messages       []*schema.Message
+	Messages       []*schema.Message `json:"-"`
 	PlanRaw        string
 	Plan           []TaskStep
 	CurrentStep    int
@@ -40,6 +45,8 @@ type TaskState struct {
 	LastError      string
 	LastResult     string
 	LastSuccessful bool
+	TraceStart     int
+	WriteFailed    bool
 }
 
 type TaskStep struct {
@@ -60,7 +67,7 @@ type Observation struct {
 
 func NewTaskLayerModel(ctx context.Context, executor AIModel) (*TaskLayerModel, error) {
 	m := &TaskLayerModel{
-		executor:     executor,
+		executor: executor, control: executor, router: executor, planner: executor,
 		modelType:    executor.GetModelType() + "+task",
 		maxTaskRound: taskMaxRoundFromEnv(),
 	}
@@ -84,23 +91,89 @@ func NewTaskLayerModel(ctx context.Context, executor AIModel) (*TaskLayerModel, 
 
 func (m *TaskLayerModel) GenerateResponse(ctx context.Context, messages []*schema.Message) (*schema.Message, error) {
 	messages = normalizeMessages(messages)
-	if !m.shouldUseTaskLayer(ctx, messages) {
-		return m.executor.GenerateResponse(ctx, messages)
+	trace := toolTraceFromContext(ctx)
+	if trace == nil {
+		ctx, trace = WithToolTrace(ctx)
 	}
-	state := newTaskState(messages, m.maxTaskRound)
-	var err error
-	state, err = m.planRunner.Invoke(ctx, state)
+	goal := strings.TrimSpace(latestUserContent(messages))
+	resume := goal == "/继续" || strings.HasPrefix(goal, "/继续 ")
+	selection, _ := ctx.Value(ReviewKey{}).(string)
+	if ctx.Value(ModeKey{}) == "review" {
+		selection = "analysis,evidence,risks"
+	}
+	if selection != "" {
+		roles := ReviewRoles(selection)
+		if len(roles) < 2 {
+			return nil, fmt.Errorf("只读协作至少选择两个角色")
+		}
+		trace.Route = "review"
+		return m.review(ctx, messages, roles)
+	}
+	if !resume && !m.shouldUseTaskLayer(ctx, messages) {
+		trace.Route = "direct"
+		if cb, ok := ctx.Value(streamKey{}).(StreamCallback); ok {
+			text, err := m.executor.StreamResponse(ctx, messages, func(chunk string) {
+				if !failedWrite(trace.Calls()) {
+					cb(chunk)
+				}
+			})
+			if failedWrite(trace.Calls()) {
+				return writeFailure(), nil
+			}
+			return &schema.Message{Role: schema.Assistant, Content: text}, err
+		}
+		resp, err := m.executor.GenerateResponse(ctx, messages)
+		if failedWrite(trace.Calls()) {
+			return writeFailure(), nil
+		}
+		return resp, err
+	}
+	trace.Route = "enhanced"
+	j := journal(ctx)
+	state, err := j.start(ctx, resume)
 	if err != nil {
+		if resume && (errors.Is(err, errNoTask) || errors.Is(err, errUnknownWrite)) {
+			return &schema.Message{Role: schema.Assistant, Content: err.Error()}, nil
+		}
+		return nil, err
+	}
+	if state == nil {
+		progress(ctx, "正在制定计划")
+		state, err = m.planRunner.Invoke(ctx, newTaskState(messages, m.maxTaskRound))
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		progress(ctx, "正在恢复任务")
+		state.Messages = messages
+		state.Messages = append(state.Messages, &schema.Message{Role: schema.User, Content: "继续原任务：" + state.Goal + "。用户补充：" + strings.TrimPrefix(goal, "/继续")})
+	}
+	if err = j.save(ctx, "running", state); err != nil {
 		return nil, err
 	}
 
 	for !state.Done && !state.NeedUserInput && state.Round < state.MaxRound {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		progress(ctx, fmt.Sprintf("正在执行第 %d 步，共 %d 步", state.CurrentStep+1, len(state.Plan)))
 		state, err = m.stepRunner.Invoke(ctx, state)
 		if err != nil {
-			state.LastError = err.Error()
-			break
+			return nil, err
 		}
 		state.Round++
+		status := "running"
+		if state.NeedUserInput {
+			status = "waiting"
+		} else if state.WriteFailed {
+			status = "failed"
+		}
+		if err = j.save(ctx, status, state); err != nil {
+			return nil, err
+		}
+		if state.WriteFailed {
+			return writeFailure(), nil
+		}
 	}
 	if !state.Done && !state.NeedUserInput && state.LastError == "" && state.Round >= state.MaxRound {
 		state.LastError = "任务达到最大执行轮次，已停止继续执行"
@@ -115,12 +188,35 @@ func (m *TaskLayerModel) GenerateResponse(ctx context.Context, messages []*schem
 		}
 		return &schema.Message{
 			Role:    schema.Assistant,
-			Content: state.FinalAnswer,
+			Content: state.FinalAnswer + resumeHint(j),
 		}, nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if state.LastError != "" || state.CurrentStep < len(state.Plan) {
+		if err = j.save(ctx, "failed", state); err != nil {
+			return nil, err
+		}
+		return &schema.Message{Role: schema.Assistant, Content: fmt.Sprintf("任务未完成。已完成 %d/%d 步，请检查执行结果。", state.CurrentStep, len(state.Plan))}, nil
+	}
+	progress(ctx, "正在汇总结果")
+	if cb, ok := ctx.Value(streamKey{}).(StreamCallback); ok {
+		text, err := m.control.StreamResponse(ctx, buildFinalMessages(state), cb)
+		if err != nil {
+			return nil, err
+		}
+		if err = j.save(ctx, "completed", state); err != nil {
+			return nil, err
+		}
+		return &schema.Message{Role: schema.Assistant, Content: text}, nil
+	}
 	state, err = m.finalRunner.Invoke(ctx, state)
 	if err != nil {
+		return nil, err
+	}
+	if err = j.save(ctx, "completed", state); err != nil {
 		return nil, err
 	}
 	return &schema.Message{
@@ -130,6 +226,8 @@ func (m *TaskLayerModel) GenerateResponse(ctx context.Context, messages []*schem
 }
 
 func (m *TaskLayerModel) StreamResponse(ctx context.Context, messages []*schema.Message, cb StreamCallback) (string, error) {
+	sent := false
+	ctx = context.WithValue(ctx, streamKey{}, StreamCallback(func(text string) { sent = true; cb(text) }))
 	resp, err := m.GenerateResponse(ctx, messages)
 	if err != nil {
 		return "", err
@@ -137,10 +235,19 @@ func (m *TaskLayerModel) StreamResponse(ctx context.Context, messages []*schema.
 	if resp == nil {
 		return "", nil
 	}
-	if resp.Content != "" {
+	if !sent && resp.Content != "" {
 		cb(resp.Content)
 	}
 	return resp.Content, nil
+}
+
+type streamKey struct{}
+type ProgressKey struct{}
+
+func progress(ctx context.Context, msg string) {
+	if report, ok := ctx.Value(ProgressKey{}).(func(string)); ok {
+		report(msg)
+	}
 }
 
 func (m *TaskLayerModel) GetModelType() string {
@@ -150,18 +257,16 @@ func (m *TaskLayerModel) GetModelType() string {
 func (m *TaskLayerModel) buildPlanWorkflow(ctx context.Context) (compose.Runnable[*TaskState, *TaskState], error) {
 	wf := compose.NewWorkflow[*TaskState, *TaskState]()
 	wf.AddLambdaNode("plan", compose.InvokableLambda(func(ctx context.Context, state *TaskState) (*TaskState, error) {
-		resp, err := m.executor.GenerateResponse(ctx, buildPlanMessages(state))
+		resp, err := m.planner.GenerateResponse(ctx, buildPlanMessages(state))
 		if err != nil {
-			state.LastError = err.Error()
-			state.Plan = fallbackPlan()
-			return state, nil
+			return nil, err
 		}
 		if resp != nil {
 			state.PlanRaw = strings.TrimSpace(resp.Content)
 		}
 		state.Plan = parsePlanSteps(state.PlanRaw)
-		if len(state.Plan) == 0 {
-			state.Plan = fallbackPlan()
+		if len(state.Plan) == 0 || len(state.Plan) > state.MaxRound {
+			return nil, fmt.Errorf("任务计划无效或超过 %d 步", state.MaxRound)
 		}
 		return state, nil
 	})).AddInput(compose.START)
@@ -179,6 +284,7 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 		state.Plan[state.CurrentStep].Status = "running"
 		state.Plan[state.CurrentStep].Attempts++
 
+		state.TraceStart = len(toolTraceFromContext(ctx).Calls())
 		resp, err := m.executor.GenerateResponse(ctx, buildExecuteMessages(state))
 		state.LastSuccessful = err == nil
 		state.LastResult = ""
@@ -193,6 +299,16 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 		return state, nil
 	})).AddInput(compose.START)
 
+	wf.AddLambdaNode("verify", compose.InvokableLambda(func(ctx context.Context, state *TaskState) (*TaskState, error) {
+		calls := toolTraceFromContext(ctx).Calls()[state.TraceStart:]
+		state.WriteFailed = failedWrite(calls)
+		if state.WriteFailed || len(calls) > 0 && calls[len(calls)-1].Status == "failed" {
+			state.LastSuccessful = false
+			state.LastError = "工具执行或结果验证失败"
+			state.LastResult = ""
+		}
+		return state, nil
+	})).AddInput("execute")
 	wf.AddLambdaNode("observe", compose.InvokableLambda(func(ctx context.Context, state *TaskState) (*TaskState, error) {
 		if state.CurrentStep >= len(state.Plan) {
 			state.Done = true
@@ -213,7 +329,7 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 			state.FinalAnswer = strings.TrimSpace(state.LastResult)
 		}
 		return state, nil
-	})).AddInput("execute")
+	})).AddInput("verify")
 
 	wf.AddLambdaNode("revise", compose.InvokableLambda(func(ctx context.Context, state *TaskState) (*TaskState, error) {
 		if state.CurrentStep >= len(state.Plan) {
@@ -225,6 +341,11 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 			return state, nil
 		}
 		current := &state.Plan[state.CurrentStep]
+		if state.WriteFailed {
+			current.Status = "failed"
+			state.Done = true
+			return state, nil
+		}
 		if state.LastSuccessful && state.LastError == "" && state.LastResult != "" {
 			current.Status = "done"
 			state.CurrentStep++
@@ -245,7 +366,7 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 				state.FinalAnswer = strings.TrimSpace(state.LastResult)
 			}
 		case reviseDecisionReplan:
-			if steps := parsePlanSteps(revised); len(steps) > 0 {
+			if steps := parsePlanSteps(revised); len(steps) > 0 && len(steps) <= state.MaxRound-state.Round-1 {
 				for i := range steps {
 					steps[i].ID = i + 1
 				}
@@ -281,7 +402,7 @@ func (m *TaskLayerModel) buildStepWorkflow(ctx context.Context) (compose.Runnabl
 func (m *TaskLayerModel) buildFinalWorkflow(ctx context.Context) (compose.Runnable[*TaskState, *TaskState], error) {
 	wf := compose.NewWorkflow[*TaskState, *TaskState]()
 	wf.AddLambdaNode("final", compose.InvokableLambda(func(ctx context.Context, state *TaskState) (*TaskState, error) {
-		resp, err := m.executor.GenerateResponse(ctx, buildFinalMessages(state))
+		resp, err := m.control.GenerateResponse(ctx, buildFinalMessages(state))
 		if err != nil {
 			state.FinalAnswer = fallbackFinalAnswer(state)
 			return state, nil
@@ -309,11 +430,11 @@ func newTaskState(messages []*schema.Message, maxRound int) *TaskState {
 }
 
 func buildPlanMessages(state *TaskState) []*schema.Message {
-	msgs := append([]*schema.Message{}, state.Messages...)
+	msgs := planningContext(state)
 	msgs = append(msgs, &schema.Message{
 		Role: schema.User,
 		Content: "你现在处于 Plan 阶段。请为用户目标制定一个简洁、可执行的步骤列表。\n" +
-			"要求：只输出步骤，每行一个步骤；不要调用工具；不要直接完成任务。\n\n用户目标：\n" + state.Goal,
+			"这是内部计划，请仅输出 JSON 对象 {\"steps\":[\"步骤一\",\"步骤二\"]}。不要调用工具或直接完成任务。最多 " + strconv.Itoa(state.MaxRound) + " 步。\n\n用户目标：\n" + state.Goal,
 	})
 	return msgs
 }
@@ -360,7 +481,7 @@ const (
 func (m *TaskLayerModel) reviseAfterFailure(ctx context.Context, state *TaskState) (reviseDecision, string) {
 	current := state.Plan[state.CurrentStep]
 	if current.Attempts >= maxStepAttempts {
-		resp, err := m.executor.GenerateResponse(ctx, buildReviseMessages(state))
+		resp, err := m.planner.GenerateResponse(ctx, buildReviseMessages(state))
 		if err != nil {
 			return reviseDecisionAbort, err.Error()
 		}
@@ -381,14 +502,14 @@ func (m *TaskLayerModel) reviseAfterFailure(ctx context.Context, state *TaskStat
 
 func buildReviseMessages(state *TaskState) []*schema.Message {
 	step := state.Plan[state.CurrentStep]
-	msgs := append([]*schema.Message{}, state.Messages...)
+	msgs := planningContext(state)
 	msgs = append(msgs, &schema.Message{
 		Role: schema.User,
 		Content: fmt.Sprintf(
 			"你现在处于 Revise 阶段。当前步骤执行失败，请决定下一步如何处理。\n"+
 				"只输出以下格式之一：\n"+
-				"RETRY: <修订后的当前步骤描述>\n"+
-				"REPLAN:\n<新的完整步骤列表，每行一个步骤>\n"+
+
+				"REPLAN: <只包含尚未完成步骤的 JSON 对象，结构与初始计划相同>\n"+
 				"NEED_USER_INPUT: <需要向用户确认的问题>\n"+
 				"ABORT: <无法继续的原因>\n\n"+
 				"任务目标：\n%s\n\n当前计划：\n%s\n\n当前步骤：%s\n\n已尝试次数：%d\n\n最近错误：%s\n\n最近结果：%s\n\n执行观察：\n%s",
@@ -427,9 +548,7 @@ func parseReviseDecision(raw string) (reviseDecision, string) {
 	case strings.HasPrefix(upper, "ABORT:"):
 		return reviseDecisionAbort, strings.TrimSpace(raw[len("ABORT:"):])
 	default:
-		if steps := parsePlanSteps(raw); len(steps) > 0 {
-			return reviseDecisionReplan, raw
-		}
+
 		return reviseDecisionAbort, raw
 	}
 }
@@ -458,33 +577,55 @@ func detectNeedUserInput(result string) bool {
 	return false
 }
 
-func parsePlanSteps(raw string) []TaskStep {
-	lines := strings.Split(raw, "\n")
-	steps := make([]TaskStep, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		line = strings.TrimLeft(line, "-*• \t")
-		line = strings.TrimSpace(strings.TrimLeft(line, "0123456789.、)） "))
-		if line == "" {
-			continue
+// The internal planner has a separate output contract from user-facing messages.
+func planningContext(state *TaskState) []*schema.Message {
+	out := []*schema.Message{{Role: schema.System, Content: "你是只读计划助手。只输出要求的计划或决策，不执行外部操作。"}}
+	for _, msg := range state.Messages {
+		if msg.Role != schema.System {
+			out = append(out, msg)
 		}
-		steps = append(steps, TaskStep{
-			ID:          len(steps) + 1,
-			Title:       line,
-			Description: line,
-			Status:      "pending",
-		})
+	}
+	return out
+}
+func parsePlanSteps(raw string) []TaskStep {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "```") {
+		raw = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(raw, "```json"), "```"), "```"))
+	}
+	var plan struct {
+		Steps []string `json:"steps"`
+	}
+	if strings.HasPrefix(raw, "{") {
+		if json.Unmarshal([]byte(raw), &plan) != nil {
+			return nil
+		}
+	} else {
+		// Compatibility with providers that return numbered lists.
+		for _, line := range strings.Split(raw, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			rest := strings.TrimLeft(line, "0123456789")
+			if len(rest) == len(line) {
+				return nil
+			}
+			item := strings.TrimLeft(rest, ".、)）")
+			if item == rest {
+				return nil
+			}
+			plan.Steps = append(plan.Steps, strings.TrimSpace(item))
+		}
+	}
+	steps := make([]TaskStep, 0, len(plan.Steps))
+	for _, item := range plan.Steps {
+		item = strings.TrimSpace(item)
+		if item == "" || len([]rune(item)) > 2048 {
+			return nil
+		}
+		steps = append(steps, TaskStep{ID: len(steps) + 1, Title: item, Description: item, Status: "pending"})
 	}
 	return steps
-}
-
-func fallbackPlan() []TaskStep {
-	return []TaskStep{{
-		ID:          1,
-		Title:       "完成用户请求",
-		Description: "完成用户请求",
-		Status:      "pending",
-	}}
 }
 
 func fallbackFinalAnswer(state *TaskState) string {
@@ -538,7 +679,10 @@ const (
 )
 
 func (m *TaskLayerModel) shouldUseTaskLayer(ctx context.Context, messages []*schema.Message) bool {
-	mode := strings.ToLower(strings.TrimSpace(os.Getenv("GOAI_TASK_LAYER")))
+	mode, _ := ctx.Value(ModeKey{}).(string)
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(os.Getenv("GOAI_TASK_LAYER")))
+	}
 	switch mode {
 	case "off", "false", "0", "disable", "disabled":
 		return false
@@ -551,7 +695,7 @@ func (m *TaskLayerModel) shouldUseTaskLayer(ctx context.Context, messages []*sch
 		return false
 	}
 
-	resp, err := m.executor.GenerateResponse(ctx, buildTaskLayerDecisionMessages(messages))
+	resp, err := m.router.GenerateResponse(ctx, buildTaskLayerDecisionMessages(messages))
 	if err != nil || resp == nil {
 		return false
 	}
@@ -602,4 +746,15 @@ func taskMaxRoundFromEnv() int {
 		return defaultTaskMaxRound
 	}
 	return n
+}
+
+func writeFailure() *schema.Message {
+	return &schema.Message{Role: schema.Assistant, Content: "文件操作失败或未通过校验，请检查当前文件内容。已停止自动重试。"}
+}
+
+func resumeHint(j *taskJournal) string {
+	if j == nil {
+		return ""
+	}
+	return "\n请以 /继续 加空格和补充信息恢复此任务。"
 }

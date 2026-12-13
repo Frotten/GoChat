@@ -15,6 +15,7 @@ const (
 
 // EvalRun 记录一次 Agent 测评运行。
 type EvalRun struct {
+	EvalStats
 	ID                   string         `gorm:"primaryKey;type:varchar(36)" json:"id"`
 	UserName             string         `gorm:"index;not null" json:"username"`
 	DatasetID            string         `gorm:"type:varchar(64);not null" json:"dataset_id"`
@@ -70,9 +71,23 @@ type EvalResult struct {
 	DeletedAt      gorm.DeletedAt     `gorm:"index" json:"-"`
 }
 
+type EvalStats struct {
+	Fingerprint  string   `json:"fingerprint"`
+	FileCases    int      `json:"file_cases"`
+	FilePassed   int      `json:"file_passed"`
+	Mode         string   `json:"mode"`
+	Version      string   `json:"version"`
+	P95          int64    `json:"p95_ms"`
+	FalseSuccess int      `json:"false_success"`
+	Cost         *float64 `json:"cost_per_success"`
+}
 type EvalToolCall struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
+	ID         string `json:"id"`
+	Status     string `json:"status"`
+	DurationMS int64  `json:"duration_ms"`
+	ErrorCode  string `json:"error_code,omitempty"`
+	Name       string `json:"name"`
+	Arguments  string `json:"arguments"`
 }
 
 type EvalRetrievalHit struct {
@@ -108,12 +123,21 @@ type EvalRAGMetrics struct {
 }
 
 type EvalCaseMetrics struct {
+	FileCheck    bool   `json:"file_check"`
+	Route        string `json:"route"`
+	Requests     int    `json:"requests"`
+	InputTokens  int    `json:"input_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+	FalseSuccess bool   `json:"false_success"`
+	MissingUsage bool   `json:"missing_usage"`
+
 	AnswerScore float64          `json:"answer_score"`
 	Tool        *EvalToolMetrics `json:"tool,omitempty"`
 	RAG         *EvalRAGMetrics  `json:"rag,omitempty"`
 }
 
 type EvalRunInfo struct {
+	EvalStats
 	ID                   string     `json:"id"`
 	DatasetID            string     `json:"dataset_id"`
 	DatasetName          string     `json:"dataset_name"`

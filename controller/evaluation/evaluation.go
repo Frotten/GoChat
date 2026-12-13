@@ -23,6 +23,7 @@ type (
 	}
 
 	CreateRunRequest struct {
+		Mode      string `json:"mode" binding:"omitempty,oneof=off auto always review"`
 		DatasetID string `json:"dataset_id" binding:"required"`
 	}
 
@@ -80,7 +81,7 @@ func CreateRun(c *gin.Context) {
 		c.JSON(http.StatusOK, res.CodeOf(code.CodeInvalidParams))
 		return
 	}
-	runID, code_ := evalService.CreateRun(userName, req.DatasetID)
+	runID, code_ := evalService.CreateRun(userName, req.DatasetID, req.Mode)
 	if code_ != code.CodeSuccess {
 		c.JSON(http.StatusOK, res.CodeOf(code_))
 		return
