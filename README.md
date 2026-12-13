@@ -1,6 +1,8 @@
 # GoAI
 
-基于 **Go + Gin** 的智能对话后端，配套 **Vue 3** 前端。支持多模型（OpenAI 兼容 / Ollama / 火山方舟）、会话管理、RAG 知识库检索，以及通过 RabbitMQ 异步落库消息。支持简单工具调用（如文件搜索、读取、写入等），可扩展自定义工具。
+基于 **Go + Gin** 的智能对话后端，配套 **Vue 3** 前端。支持多模型（OpenAI 兼容 / Ollama / 火山方舟）、会话管理、RAG 知识库检索，用户可管理的长期偏好、任务恢复和只读协作。支持简单工具调用（如文件搜索、读取、写入等），可扩展自定义工具。
+
+请先阅读 [升级与运行说明](docs/upgrade.md)，了解数据库迁移、用户文件目录、SSE 协议和可选 MCP 服务。
 
 ## 技术栈
 
@@ -9,7 +11,7 @@
 | HTTP | [Gin](https://github.com/gin-gonic/gin) |
 | ORM | GORM + MySQL |
 | 缓存 | Redis（验证码等） |
-| 消息队列 | RabbitMQ（聊天消息异步写入 MySQL） |
+| 消息队列 | RabbitMQ（可选，仅消费旧消息） |
 | AI 编排 | [CloudWeGo Eino](https://github.com/cloudwego/eino) |
 | 向量检索 | Qdrant + Ollama Embedding |
 | 鉴权 | JWT（`Authorization: Bearer <token>`） |
@@ -34,7 +36,7 @@
                     │                         │
          ┌──────────┴──────────┐    ┌─────────┴─────────┐
          ▼                     ▼    ▼                   ▼
-      MySQL              RabbitMQ  Eino Model      RAG (Qdrant)
+      MySQL              任务存档  Eino Model      RAG (Qdrant)
    用户/会话/消息           异步持久化   + Tools        Info/ 知识库
 ```
 
@@ -43,8 +45,8 @@
 ### 1. 用户注册 / 登录
 
 1. `POST /api/v1/user/captcha`：向邮箱发送验证码（Redis 存储）。
-2. `POST /api/v1/user/register`：校验验证码后创建用户，返回 JWT。
-3. `POST /api/v1/user/login`：校验密码，返回 JWT。
+2. `POST /api/v1/user/register`：提交 `username`、`email`、`captcha` 和 `password`。用户名去除首尾空白后为 1～50 个字符，密码至少 6 个字符。注册成功返回 JWT，网页会跳到登录页并预填用户名。
+3. `POST /api/v1/user/login`：提交 `username` 和 `password`，返回 JWT。已有账号仍可使用原数字用户名登录。
 
 ### 2. AI 对话（同步）
 
@@ -52,11 +54,11 @@
 2. JWT 中间件解析出 `userName`，进入 `controller/session`。
 3. `service/session` 通过 `aihelper.Manager` 按「用户 + sessionId」获取或创建 `AIHelper`。
 4. `AIHelper.GenerateResponse`：
-   - 从内存加载会话历史；
+   - 校验会话所有权，从数据库加载近期消息、摘要和偏好；
    - 可选：RAG 从 Qdrant 检索 `Info/` 下已索引文档片段；
    - 通过 Eino Workflow 先归一化消息，再调用 ReAct Agent；
    - Agent 继续支持 `search_files` / `read_file` 等工具。
-5. 用户消息与 AI 回复经 RabbitMQ 异步写入 MySQL；启动时 `main.readDataFromDB` 会把历史消息灌回内存。
+5. 用户消息和回复分别写入 MySQL。历史和会话列表按用户从数据库读取。
 
 ### 3. 流式对话（SSE）
 
@@ -65,7 +67,7 @@
 
 ### 4. RAG 知识库
 
-启动时若 `Env.env` 中配置了 Ollama Embedding 模型与 Qdrant，`rag.Service` 会扫描 `PROJECT_ROOT`（默认 `./Info`）下的 `.txt` / `.md` / `.go`，经 Ollama `/api/embed` 向量化后写入 Qdrant。对话时按用户问题检索 Top-K 片段注入上下文。
+建议每个文档根目录配置独立的 Qdrant 集合。启动时若 `Env.env` 中配置了 Ollama Embedding 模型与 Qdrant，`rag.Service` 会扫描 `PROJECT_ROOT`（默认 `./Info`）下的 `.txt` / `.md` / `.go`，经 Ollama `/api/embed` 向量化后写入 Qdrant。对话时按用户问题检索 Top-K 片段注入上下文。
 
 ## 目录结构
 
@@ -94,7 +96,7 @@ GoAI/
 ### 环境要求
 
 - Go 1.24+
-- MySQL、Redis、RabbitMQ（地址见 `config/config.toml`）
+- MySQL、Redis（可选旧消息消费使用 RabbitMQ，地址见 `config/config.toml`）
 - 可选：Qdrant、Ollama（RAG 向量化；对话模型仍可通过 OpenAI 兼容 API / Ollama / 方舟配置）
 - Node.js（前端）
 
@@ -163,7 +165,7 @@ go install github.com/go-swagger/go-swagger/cmd/swagger@latest
 | `QDRANT_HTTP_URL` / `QDRANT_COLLECTION` | Qdrant 地址与集合名 |
 | `RAG_TOP_K` / `RAG_CHUNK_SIZE` / `RAG_CHUNK_OVERLAP` | 检索与分块参数 |
 | `RAG_SCORE_THRESHOLD` | Qdrant 最低相似度，默认 `0.7` |
-| `CAPTCHA_DEV_MODE` | 开发模式可跳过部分验证码校验 |
+| `CAPTCHA_DEV_MODE` | 设为 `true` 时在后端控制台查看 6 位验证码，仍需 Redis 校验，有效期 2 分钟。仅限本地开发。 |
 
 ## Agent 测评指标
 
@@ -173,7 +175,7 @@ go install github.com/go-swagger/go-swagger/cmd/swagger@latest
 - `tool_call`：按 `expected_tools` 检查实际执行的工具名称、JSON 参数子集和调用顺序；汇总 Precision、Recall、F1、参数准确率及精确匹配率。
 - `rag`：按 `expected_sources` 对检索 Top-K 排名计算 Hit Rate、Recall@K、Precision@K 和 MRR。检索错误单独记录，不会被空回答掩盖。
 
-`pass_threshold` 可在单条用例中覆盖默认通过阈值（范围 `0~1`）。Tool Calling 默认要求无多余调用、名称/参数/顺序全部匹配；RAG 默认要求所有标注来源在 Top-K 内命中。
+`pass_threshold` 可在单条用例中覆盖默认通过阈值（范围 `0~1`）。Tool Calling 默认要求无多余调用、名称/参数/顺序全部匹配；RAG 默认要求所有标注来源在 Top-K 内命中，标注关键词的用例还要求回答命中关键词。
 
 ## 状态码说明
 
