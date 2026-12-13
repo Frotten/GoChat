@@ -19,13 +19,15 @@
       >
         <el-form-item label="用户名" prop="username">
           <el-input
-            v-model="loginForm.username"
+            v-model.trim="loginForm.username"
+            autocomplete="username"
             placeholder="请输入用户名"
           />
         </el-form-item>
         <el-form-item label="密码" prop="password">
           <el-input
             v-model="loginForm.password"
+            autocomplete="current-password"
             placeholder="请输入密码"
             type="password"
             show-password
@@ -68,7 +70,7 @@ export default {
     const loginFormRef = ref()
     const loading = ref(false)
     const loginForm = ref({
-      username: '',
+      username: window.history.state?.registeredUsername || '',
       password: ''
     })
 

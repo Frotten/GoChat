@@ -7,7 +7,7 @@
       <div class="auth-header">
         <span class="geo-panel__label">REGISTER</span>
         <h2 class="geo-panel__title">注册</h2>
-        <p class="auth-subtitle">创建账号，开启 AI 体验</p>
+        <p class="auth-subtitle">注册后使用用户名和密码登录</p>
       </div>
 
       <el-form
@@ -17,9 +17,17 @@
         label-width="72px"
         class="auth-form"
       >
+        <el-form-item label="用户名" prop="username">
+          <el-input
+            v-model.trim="registerForm.username"
+            placeholder="设置登录用户名，最多 50 个字符"
+            autocomplete="username"
+          />
+        </el-form-item>
         <el-form-item label="邮箱" prop="email">
           <el-input
-            v-model="registerForm.email"
+            v-model.trim="registerForm.email"
+            autocomplete="email"
             placeholder="请输入邮箱"
             type="email"
           />
@@ -27,7 +35,8 @@
         <el-form-item label="验证码" prop="captcha">
           <div class="captcha-row">
             <el-input
-              v-model="registerForm.captcha"
+              v-model.trim="registerForm.captcha"
+              autocomplete="one-time-code"
               placeholder="请输入验证码"
               class="captcha-input"
             />
@@ -45,6 +54,7 @@
         <el-form-item label="密码" prop="password">
           <el-input
             v-model="registerForm.password"
+            autocomplete="new-password"
             placeholder="请输入密码"
             type="password"
             show-password
@@ -53,6 +63,7 @@
         <el-form-item label="确认密码" prop="confirmPassword">
           <el-input
             v-model="registerForm.confirmPassword"
+            autocomplete="new-password"
             placeholder="请再次输入密码"
             type="password"
             show-password
@@ -81,7 +92,7 @@
 </template>
 
 <script>
-import { ref, reactive } from 'vue'
+import { ref, reactive, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../utils/api'
@@ -96,8 +107,11 @@ export default {
     const loading = ref(false)
     const codeLoading = ref(false)
     const countdown = ref(0)
+    let timer
+    onUnmounted(() => clearInterval(timer))
 
     const registerForm = reactive({
+      username: '',
       email: '',
       captcha: '',
       password: '',
@@ -113,8 +127,13 @@ export default {
     }
 
     const registerRules = {
+      username: [
+        { required: true, whitespace: true, message: '请输入用户名', trigger: 'blur' },
+        { max: 50, message: '用户名不能超过 50 个字符', trigger: 'blur' }
+      ],
       email: [
         { required: true, message: '请输入邮箱', trigger: 'blur' },
+        { max: 100, message: '邮箱不能超过 100 个字符', trigger: 'blur' },
         { type: 'email', message: '请输入正确的邮箱格式', trigger: 'blur' }
       ],
       captcha: [
@@ -131,17 +150,14 @@ export default {
     }
 
     const sendCode = async () => {
-      if (!registerForm.email) {
-        ElMessage.warning('请先输入邮箱')
-        return
-      }
+      if (!await registerFormRef.value.validateField('email').catch(() => false)) return
       try {
         codeLoading.value = true
         const response = await api.post('/user/captcha', { email: registerForm.email })
         if (response.data.status_code === 1000) {
-          ElMessage.success('验证码发送成功')
+          ElMessage.success(response.data.status_msg === 'success' ? '验证码已发送至邮箱' : response.data.status_msg)
           countdown.value = 60
-          const timer = setInterval(() => {
+          timer = setInterval(() => {
             countdown.value--
             if (countdown.value <= 0) {
               clearInterval(timer)
@@ -160,17 +176,19 @@ export default {
     }
 
     const handleRegister = async () => {
+      if (loading.value || !await registerFormRef.value.validate().catch(() => false)) return
       try {
-        await registerFormRef.value.validate()
         loading.value = true
+        const username = registerForm.username.trim()
         const response = await api.post('/user/register', {
-              email: registerForm.email,
-              captcha: registerForm.captcha,
-              password: registerForm.password
+          username,
+          email: registerForm.email,
+          captcha: registerForm.captcha,
+          password: registerForm.password
         })
         if (response.data.status_code === 1000) {
-          ElMessage.success('注册成功，请登录')
-          router.push('/login')
+          ElMessage.success('注册成功，请输入密码登录')
+          router.replace({ name: 'Login', state: { registeredUsername: username } })
         } else {
           ElMessage.error(response.data.status_msg || '注册失败')
         }

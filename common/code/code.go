@@ -17,6 +17,7 @@ const (
 	CodeInvalidCaptcha   Code = 2008
 	CodeRecordNotFound   Code = 2009
 	CodeIllegalPassword  Code = 2010
+	CodeEmailExist       Code = 2011
 
 	CodeForbidden Code = 3001
 
@@ -40,6 +41,7 @@ var msg = map[Code]string{
 	CodeInvalidCaptcha:   "验证码错误",
 	CodeRecordNotFound:   "记录不存在",
 	CodeIllegalPassword:  "密码不合法",
+	CodeEmailExist:       "邮箱已注册",
 
 	CodeForbidden: "权限不足",
 

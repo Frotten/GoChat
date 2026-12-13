@@ -20,16 +20,17 @@ type (
 		Token string `json:"token,omitempty"`
 	}
 	RegisterRequest struct {
-		Email    string `json:"email" binding:"required"`
-		Captcha  string `json:"captcha"`
-		Password string `json:"password"`
+		Username string `json:"username" binding:"required"`
+		Email    string `json:"email" binding:"required,email,max=100"`
+		Captcha  string `json:"captcha" binding:"required"`
+		Password string `json:"password" binding:"required,min=6"`
 	}
 	RegisterResponse struct {
 		controller.Response
 		Token string `json:"token,omitempty"`
 	}
 	CaptchaRequest struct {
-		Email string `json:"email" binding:"required"`
+		Email string `json:"email" binding:"required,email,max=100"`
 	}
 	CaptchaResponse struct {
 		controller.Response
@@ -60,7 +61,7 @@ func Register(c *gin.Context) {
 		c.JSON(http.StatusOK, res.CodeOf(code.CodeInvalidParams))
 		return
 	}
-	token, code_ := user.Register(req.Email, req.Password, req.Captcha)
+	token, code_ := user.Register(req.Username, req.Email, req.Password, req.Captcha)
 	if code_ != code.CodeSuccess {
 		c.JSON(http.StatusOK, res.CodeOf(code_))
 		return
@@ -83,5 +84,8 @@ func HandleCaptcha(c *gin.Context) {
 		return
 	}
 	res.Success()
+	if user.CaptchaDevMode() {
+		res.StatusMsg = "开发模式：请在后端控制台查看验证码，2 分钟内有效"
+	}
 	c.JSON(http.StatusOK, res)
 }

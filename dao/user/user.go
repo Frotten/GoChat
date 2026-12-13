@@ -4,35 +4,38 @@ import (
 	"GopherAI/common/mysql"
 	"GopherAI/model"
 	"GopherAI/utils"
-	"context"
+	"errors"
 
+	driver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 )
 
-const (
-	CodeMsg     = "GopherAI验证码如下(验证码仅限于2分钟有效): "
-	UserNameMsg = "GopherAI的账号如下，请保留好，后续可以用账号进行登录 "
-)
+var ErrUsernameTaken = errors.New("username already taken")
 
-var ctx = context.Background()
-
-func IsExistUser(username string) (bool, *model.User) {
+func ByUsername(username string) (*model.User, error) {
 	user, err := mysql.GetUserByUsername(username)
-	if err == gorm.ErrRecordNotFound || user == nil {
-		return false, nil
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
 	}
-	return true, user
+	return user, err
 }
 
-func Register(username, email, password string) (*model.User, bool) {
-	if user, err := mysql.InsertUser(&model.User{
+func EmailExists(email string) (bool, error) {
+	var count int64
+	err := mysql.DB.Model(&model.User{}).Where("email = ?", email).Count(&count).Error
+	return count > 0, err
+}
+
+func Register(username, email, password string) (*model.User, error) {
+	user, err := mysql.InsertUser(&model.User{
 		Email:    email,
 		Name:     username,
 		Username: username,
 		Password: utils.MD5(password),
-	}); err != nil {
-		return nil, false
-	} else {
-		return user, true
+	})
+	var duplicate *driver.MySQLError
+	if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+		return nil, ErrUsernameTaken
 	}
+	return user, err
 }
